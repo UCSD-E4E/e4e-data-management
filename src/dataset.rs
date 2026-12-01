@@ -729,6 +729,11 @@ pub fn check_complete(state: &DatasetState) -> Result<()> {
 /// `source_manifest` with an identical SHA-256 hash.  Returns `Ok(())` when it is
 /// safe to push (destination absent, empty, or a compatible partial copy).  Returns
 /// an error describing the first conflict found.
+///
+/// Mission `manifest.json` files are e4edm bookkeeping, not data: committing more files
+/// into a mission rewrites its manifest, so an earlier copy legitimately holds an older
+/// version.  They must still exist in the source, but their hash is not compared; the
+/// copy overwrites them with the current version.
 pub fn check_destination_is_subset(
     source_manifest: &manifest::ManifestData,
     dest: &Path,
@@ -740,6 +745,7 @@ pub fn check_destination_is_subset(
     for (rel_path, dest_entry) in &dest_manifest {
         match source_manifest.get(rel_path) {
             Some(src_entry) if src_entry.sha256sum == dest_entry.sha256sum => {}
+            Some(_) if is_manifest_path(rel_path) => {}
             Some(_) => {
                 return Err(E4EError::Runtime(format!(
                     "File '{}' at destination has a different hash from the source dataset",
@@ -755,6 +761,11 @@ pub fn check_destination_is_subset(
         }
     }
     Ok(())
+}
+
+/// True if `rel_path` (a manifest key, '/'-separated) names an e4edm manifest file.
+fn is_manifest_path(rel_path: &str) -> bool {
+    rel_path.rsplit('/').next() == Some(MANIFEST_NAME)
 }
 
 /// Return all data files in a dataset root (excluding manifest.json and .e4edm.db).
@@ -1806,6 +1817,39 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_into_roots_after_more_commits_to_the_same_mission() {
+        // Field routine: commit, duplicate, commit more into the same mission, duplicate.
+        // The second commit rewrites the mission's manifest.json, so its hash in the
+        // source no longer matches the copy on the drive.
+        let tmp = tempdir().unwrap();
+        let mut state = make_committed_dataset(&tmp, "ds");
+        let root = tmp.path().join("ssd");
+        duplicate_dataset_into_roots_with_progress(&state, std::slice::from_ref(&root), |_, _| {})
+            .unwrap();
+
+        let src = tmp.path().join("second.bin");
+        fs::write(&src, b"second pass").unwrap();
+        stage_mission_files(&mut state, "ED-00 M1", &[src], None).unwrap();
+        commit_mission_files(&mut state, "ED-00 M1").unwrap();
+
+        duplicate_dataset_into_roots_with_progress(&state, std::slice::from_ref(&root), |_, _| {})
+            .unwrap();
+        let copy = root.join("ds");
+        assert_eq!(fs::read(copy.join("ED-00").join("M1").join("second.bin")).unwrap(), b"second pass");
+        // The copy's manifests match the source's current ones (the dataset manifest is
+        // regenerated, so compare contents rather than bytes).
+        for rel in ["manifest.json", "ED-00/M1/manifest.json"] {
+            assert_eq!(
+                manifest::read_manifest(&copy.join(rel)).unwrap(),
+                manifest::read_manifest(&state.root.join(rel)).unwrap(),
+                "{}",
+                rel
+            );
+        }
+        assert!(validate_dataset_failures(&copy).unwrap().is_empty());
+    }
+
+    #[test]
     fn duplicate_into_roots_rejects_foreign_destination_before_copying() {
         let tmp = tempdir().unwrap();
         let state = make_committed_dataset(&tmp, "ds");
@@ -1834,8 +1878,7 @@ mod tests {
 
         let dest_manifest_path = root.join("ds").join("manifest.json");
         let mut dest_manifest = manifest::read_manifest(&dest_manifest_path).unwrap();
-        let first_key = dest_manifest.keys().next().unwrap().clone();
-        dest_manifest.get_mut(&first_key).unwrap().sha256sum = "deadbeef".to_string();
+        dest_manifest.get_mut("ED-00/M1/data.bin").unwrap().sha256sum = "deadbeef".to_string();
         manifest::write_manifest(&dest_manifest_path, &dest_manifest).unwrap();
 
         let err = duplicate_dataset_into_roots_with_progress(&state, &[root], |_, _| {})
@@ -1951,6 +1994,44 @@ mod tests {
     }
 
     #[test]
+    fn subset_check_allows_an_older_mission_manifest() {
+        let tmp = tempdir().unwrap();
+        let state = make_committed_dataset(&tmp, "ds");
+        let src_manifest =
+            manifest::read_manifest(&state.root.join("manifest.json")).unwrap();
+        let dest = tmp.path().join("dest");
+        duplicate_dataset(&state, &[dest.clone()]).unwrap();
+
+        let dest_manifest_path = dest.join("manifest.json");
+        let mut dest_manifest = manifest::read_manifest(&dest_manifest_path).unwrap();
+        dest_manifest.get_mut("ED-00/M1/manifest.json").unwrap().sha256sum = "older".to_string();
+        manifest::write_manifest(&dest_manifest_path, &dest_manifest).unwrap();
+
+        check_destination_is_subset(&src_manifest, &dest).unwrap();
+    }
+
+    #[test]
+    fn subset_check_still_rejects_a_manifest_missing_from_source() {
+        let tmp = tempdir().unwrap();
+        let state = make_committed_dataset(&tmp, "ds");
+        let src_manifest =
+            manifest::read_manifest(&state.root.join("manifest.json")).unwrap();
+        let dest = tmp.path().join("dest");
+        duplicate_dataset(&state, &[dest.clone()]).unwrap();
+
+        let dest_manifest_path = dest.join("manifest.json");
+        let mut dest_manifest = manifest::read_manifest(&dest_manifest_path).unwrap();
+        dest_manifest.insert(
+            "ED-09/Other/manifest.json".to_string(),
+            manifest::ManifestEntry { sha256sum: "abc".to_string(), size: 3 },
+        );
+        manifest::write_manifest(&dest_manifest_path, &dest_manifest).unwrap();
+
+        let err = check_destination_is_subset(&src_manifest, &dest).unwrap_err();
+        assert!(err.to_string().contains("not in the source dataset"));
+    }
+
+    #[test]
     fn subset_check_fails_when_destination_has_extra_file() {
         let tmp = tempdir().unwrap();
         let state = make_committed_dataset(&tmp, "ds");
@@ -1982,11 +2063,10 @@ mod tests {
         let dest = tmp.path().join("dest");
         duplicate_dataset(&state, &[dest.clone()]).unwrap();
 
-        // Corrupt one entry in the dest manifest
+        // Corrupt a data file's entry in the dest manifest
         let dest_manifest_path = dest.join("manifest.json");
         let mut dest_manifest = manifest::read_manifest(&dest_manifest_path).unwrap();
-        let first_key = dest_manifest.keys().next().unwrap().clone();
-        dest_manifest.get_mut(&first_key).unwrap().sha256sum = "deadbeef".to_string();
+        dest_manifest.get_mut("ED-00/M1/data.bin").unwrap().sha256sum = "deadbeef".to_string();
         manifest::write_manifest(&dest_manifest_path, &dest_manifest).unwrap();
 
         let err = check_destination_is_subset(&src_manifest, &dest).unwrap_err();

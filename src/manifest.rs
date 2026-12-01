@@ -13,7 +13,7 @@ use crate::utils::convert_to_4space_indent;
 
 const TMP_SUFFIX: &str = ".e4edm_tmp";
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct ManifestEntry {
     pub sha256sum: String,
     pub size: u64,
