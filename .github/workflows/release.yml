@@ -66,3 +66,15 @@ jobs:
       env:
         GH_TOKEN: ${{ secrets.RELEASER }}
       run: gh release upload ${{ needs.release.outputs.tag }} dist/*.whl
+
+  build-gui:
+    name: Build desktop GUI
+    needs: release
+    if: needs.release.outputs.released == 'true'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/build-gui.yml
+    with:
+      ref: ${{ needs.release.outputs.tag }}
+      release-tag: ${{ needs.release.outputs.tag }}
+    secrets: inherit
