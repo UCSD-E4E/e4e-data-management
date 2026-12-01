@@ -105,7 +105,10 @@ E4EDataManagement.Native/            # P/Invoke wrapper (referenced by UI)
 | **Refresh** | Always | Reload the dataset list and status from disk |
 | **Validate** | Always | Run SHA-256 validation on the active dataset; failures appear below the missions grid |
 | **Prune** | Always | Remove datasets that have been pushed or are no longer on disk |
-| **Push** | Always | Push the active dataset to the typed destination path (runs on a background thread) |
+| **Push** | A destination is entered | Final copy of the active dataset to `<destination>/<dataset name>` (e.g. the NAS). Requires a README and marks the dataset pushed. **…** picks the folder |
+| **Duplicate** | At least one destination is entered | Backup copy of the active dataset to `<destination>/<dataset name>` on every destination (separate several with `;`, e.g. `E:\; F:\`). Repeatable, verifies every file, skips files already copied, needs no README, and does not mark the dataset pushed. Refuses a destination that holds anything other than an earlier copy of this dataset. **…** adds folders |
+
+Push and Duplicate destinations are remembered between sessions in `gui_settings.json` in the configuration directory.
 
 ### Status bar
 Displays the active dataset/mission name, progress messages, or error details from the last operation.

@@ -149,7 +149,8 @@ Launch `E4EDataManagement` to open the GUI. It shares the same configuration dir
 | **Refresh** | Reloads dataset and mission state from disk |
 | **Validate** | Runs validation on the active dataset and displays any failures |
 | **Prune** | Removes pushed and missing datasets |
-| **Push** | Pushes the active dataset to the specified destination path |
+| **Push** | Final copy of the active dataset to the specified destination (e.g. the NAS); requires a README and marks the dataset pushed |
+| **Duplicate** | Backup copy of the active dataset to one or more drives (separated by `;`), into a folder named after the dataset on each. Repeatable and does not mark the dataset pushed, so it suits daily copies to field drives |
 
 The left panel lists all known datasets. A bold name indicates the active dataset; ✓ means it has been pushed. Clicking a dataset shows its missions and file counts in the detail pane.
 

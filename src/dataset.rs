@@ -834,6 +834,114 @@ where
     Ok(())
 }
 
+/// Duplicate the dataset into `<root>/<dataset folder name>` under each of `roots`.
+///
+/// This is the backup copy used between pushes (for example, daily copies to
+/// field drives).  It uses the same `<root>/<dataset name>` layout as push, but
+/// does not require the dataset to be complete and does not mark it pushed.
+///
+/// Every destination is checked before anything is copied: it must not be (or
+/// contain, or sit inside) the source dataset, and if it already exists it must be
+/// an earlier copy of this dataset (its manifest is a subset of the source) or an
+/// empty directory.  Progress is reported as one `(current, total)` sequence across
+/// all destinations.  Returns the dataset directories written.
+pub fn duplicate_dataset_into_roots_with_progress<F>(
+    state: &DatasetState,
+    roots: &[PathBuf],
+    progress: F,
+) -> Result<Vec<PathBuf>>
+where
+    F: Fn(u64, u64) + Send + Sync,
+{
+    if roots.is_empty() {
+        return Err(E4EError::Runtime("No duplicate destinations given".to_string()));
+    }
+
+    let ds_name = state
+        .root
+        .file_name()
+        .ok_or_else(|| E4EError::Runtime("Dataset root has no folder name".to_string()))?;
+    let source_manifest = manifest::read_manifest(&state.root.join(MANIFEST_NAME))?;
+    let source_canon = fs::canonicalize(&state.root)?;
+
+    // Resolve and check every destination before copying anything.
+    let mut destinations: Vec<PathBuf> = Vec::new();
+    for root in roots {
+        let dest = root.join(ds_name);
+        let dest_canon = canonicalize_lenient(&dest);
+        if dest_canon.starts_with(&source_canon) || source_canon.starts_with(&dest_canon) {
+            return Err(E4EError::Runtime(format!(
+                "Destination '{}' overlaps the dataset itself",
+                dest.display()
+            )));
+        }
+        if destinations.iter().any(|d| canonicalize_lenient(d) == dest_canon) {
+            continue; // same destination listed twice
+        }
+        if dest.exists() {
+            if !dest.is_dir() {
+                return Err(E4EError::Runtime(format!(
+                    "Destination '{}' exists and is not a directory",
+                    dest.display()
+                )));
+            }
+            if dest.join(MANIFEST_NAME).exists() {
+                check_destination_is_subset(&source_manifest, &dest).map_err(|e| {
+                    E4EError::Runtime(format!("Destination '{}': {}", dest.display(), error_text(e)))
+                })?;
+            } else if fs::read_dir(&dest)?.next().is_some() {
+                return Err(E4EError::Runtime(format!(
+                    "Destination '{}' already exists, is not empty, and is not a copy of this dataset",
+                    dest.display()
+                )));
+            }
+        }
+        destinations.push(dest);
+    }
+
+    // Each destination reports progress over 2 * file_count steps (copy + verify).
+    let per_dest = (source_manifest.len() as u64 * 2).max(1);
+    let total = per_dest * destinations.len() as u64;
+    for (i, dest) in destinations.iter().enumerate() {
+        let offset = per_dest * i as u64;
+        duplicate_dataset_with_progress(state, std::slice::from_ref(dest), |current, _| {
+            progress(offset + current.min(per_dest), total)
+        })
+        .map_err(|e| {
+            E4EError::Runtime(format!("Duplicate to '{}' failed: {}", dest.display(), error_text(e)))
+        })?;
+    }
+    progress(total, total);
+    Ok(destinations)
+}
+
+/// The message of a runtime error without its "Runtime error:" prefix, for wrapping.
+fn error_text(e: E4EError) -> String {
+    match e {
+        E4EError::Runtime(msg) => msg,
+        other => other.to_string(),
+    }
+}
+
+/// Canonicalize `path`, or, if it does not exist yet, its nearest existing ancestor
+/// with the remaining components appended.
+fn canonicalize_lenient(path: &Path) -> PathBuf {
+    let mut existing = path;
+    let mut rest: Vec<&std::ffi::OsStr> = Vec::new();
+    loop {
+        if let Ok(canon) = fs::canonicalize(existing) {
+            return rest.iter().rev().fold(canon, |acc, c| acc.join(c));
+        }
+        match (existing.parent(), existing.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name);
+                existing = parent;
+            }
+            _ => return path.to_path_buf(),
+        }
+    }
+}
+
 /// Duplicate the dataset to each destination.
 #[cfg_attr(not(feature = "python"), allow(dead_code))]
 pub fn duplicate_dataset(state: &DatasetState, destinations: &[PathBuf]) -> Result<()> {
@@ -1467,6 +1575,146 @@ mod tests {
 
         let err = remove_mission(&mut state, "ED-00 nonexistent").unwrap_err();
         assert!(err.to_string().contains("Mission not found"));
+    }
+
+    // ── duplicate_dataset_into_roots_with_progress ───────────────
+
+    #[test]
+    fn duplicate_into_roots_writes_dataset_folder_under_each_root() {
+        let tmp = tempdir().unwrap();
+        let state = make_committed_dataset(&tmp, "ds");
+        let root_a = tmp.path().join("ssd_a");
+        let root_b = tmp.path().join("ssd_b");
+
+        let written = duplicate_dataset_into_roots_with_progress(
+            &state,
+            &[root_a.clone(), root_b.clone()],
+            |_, _| {},
+        )
+        .unwrap();
+
+        assert_eq!(written, vec![root_a.join("ds"), root_b.join("ds")]);
+        for root in [&root_a, &root_b] {
+            assert!(root.join("ds").join("manifest.json").exists());
+            assert_eq!(
+                fs::read(root.join("ds").join("ED-00").join("M1").join("data.bin")).unwrap(),
+                b"payload"
+            );
+            // Nothing loose at the drive root.
+            assert!(!root.join("manifest.json").exists());
+        }
+    }
+
+    #[test]
+    fn duplicate_into_roots_does_not_mark_pushed_or_require_readme() {
+        let tmp = tempdir().unwrap();
+        let state = make_committed_dataset(&tmp, "ds");
+        // No README committed, so push's completeness check would fail.
+        assert!(check_complete(&state).is_err());
+
+        duplicate_dataset_into_roots_with_progress(&state, &[tmp.path().join("ssd")], |_, _| {})
+            .unwrap();
+
+        let reloaded = load_dataset_state(&state.root).unwrap();
+        assert!(!reloaded.pushed);
+    }
+
+    #[test]
+    fn duplicate_into_roots_is_repeatable_and_picks_up_new_files() {
+        let tmp = tempdir().unwrap();
+        let mut state = make_committed_dataset(&tmp, "ds");
+        let root = tmp.path().join("ssd");
+        duplicate_dataset_into_roots_with_progress(&state, std::slice::from_ref(&root), |_, _| {}).unwrap();
+
+        add_mission(&mut state, &meta("2023-03-03T10:00:00+00:00", "M2")).unwrap();
+        let src = tmp.path().join("more.bin");
+        fs::write(&src, b"day two").unwrap();
+        stage_mission_files(&mut state, "ED-01 M2", &[src], None).unwrap();
+        commit_mission_files(&mut state, "ED-01 M2").unwrap();
+
+        duplicate_dataset_into_roots_with_progress(&state, std::slice::from_ref(&root), |_, _| {}).unwrap();
+        assert_eq!(
+            fs::read(root.join("ds").join("ED-01").join("M2").join("more.bin")).unwrap(),
+            b"day two"
+        );
+    }
+
+    #[test]
+    fn duplicate_into_roots_rejects_foreign_destination_before_copying() {
+        let tmp = tempdir().unwrap();
+        let state = make_committed_dataset(&tmp, "ds");
+        let good = tmp.path().join("ssd_a");
+        let bad = tmp.path().join("ssd_b");
+        fs::create_dir_all(bad.join("ds")).unwrap();
+        fs::write(bad.join("ds").join("someone_elses.txt"), b"x").unwrap();
+
+        let err = duplicate_dataset_into_roots_with_progress(
+            &state,
+            &[good.clone(), bad],
+            |_, _| {},
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("not a copy of this dataset"));
+        // The good destination was not touched either.
+        assert!(!good.join("ds").exists());
+    }
+
+    #[test]
+    fn duplicate_into_roots_rejects_conflicting_copy() {
+        let tmp = tempdir().unwrap();
+        let state = make_committed_dataset(&tmp, "ds");
+        let root = tmp.path().join("ssd");
+        duplicate_dataset_into_roots_with_progress(&state, std::slice::from_ref(&root), |_, _| {}).unwrap();
+
+        let dest_manifest_path = root.join("ds").join("manifest.json");
+        let mut dest_manifest = manifest::read_manifest(&dest_manifest_path).unwrap();
+        let first_key = dest_manifest.keys().next().unwrap().clone();
+        dest_manifest.get_mut(&first_key).unwrap().sha256sum = "deadbeef".to_string();
+        manifest::write_manifest(&dest_manifest_path, &dest_manifest).unwrap();
+
+        let err = duplicate_dataset_into_roots_with_progress(&state, &[root], |_, _| {})
+            .unwrap_err();
+        assert!(err.to_string().contains("different hash"));
+    }
+
+    #[test]
+    fn duplicate_into_roots_rejects_the_dataset_parent() {
+        let tmp = tempdir().unwrap();
+        let state = make_committed_dataset(&tmp, "ds");
+        // <parent>/ds is the source dataset itself.
+        let err = duplicate_dataset_into_roots_with_progress(
+            &state,
+            &[tmp.path().to_path_buf()],
+            |_, _| {},
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("overlaps the dataset"));
+    }
+
+    #[test]
+    fn duplicate_into_roots_rejects_empty_list() {
+        let tmp = tempdir().unwrap();
+        let state = make_committed_dataset(&tmp, "ds");
+        assert!(duplicate_dataset_into_roots_with_progress(&state, &[], |_, _| {}).is_err());
+    }
+
+    #[test]
+    fn duplicate_into_roots_progress_is_monotonic_and_completes() {
+        let tmp = tempdir().unwrap();
+        let state = make_committed_dataset(&tmp, "ds");
+        let seen = std::sync::Mutex::new(Vec::new());
+        duplicate_dataset_into_roots_with_progress(
+            &state,
+            &[tmp.path().join("a"), tmp.path().join("b")],
+            |c, t| seen.lock().unwrap().push((c, t)),
+        )
+        .unwrap();
+        let seen = seen.into_inner().unwrap();
+        let (last_c, last_t) = *seen.last().unwrap();
+        assert_eq!(last_c, last_t);
+        assert!(seen.iter().all(|(c, t)| c <= t && *t == last_t));
+        // Second destination's progress starts after the first one's.
+        assert!(seen.iter().any(|(c, _)| *c > last_t / 2));
     }
 
     // ── check_destination_is_subset ──────────────────────────────

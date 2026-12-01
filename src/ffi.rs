@@ -509,7 +509,8 @@ pub unsafe extern "C" fn e4e_initialize_mission(
         region: region_str.to_string(),
         site: site_str.to_string(),
         mission_name: mission_name_str.to_string(),
-        properties: String::new(),
+        // Must be a JSON object: metadata.json stores it parsed.
+        properties: "{}".to_string(),
         notes: notes_str.to_string(),
     };
 
@@ -875,6 +876,44 @@ pub unsafe extern "C" fn e4e_push_with_progress(
     })
 }
 
+/// Duplicate the active dataset into `<root>/<dataset name>` under each root in
+/// `roots_json` (a JSON array of path strings), with a progress callback
+/// `cb(current, total)` spanning all destinations.  Pass NULL for no progress.
+///
+/// Unlike push, this does not require the dataset to be complete and does not mark
+/// it pushed, so it can be repeated (e.g. daily backups to field drives).
+///
+/// # Safety
+/// `dm` and `roots_json` must be valid non-null pointers.  `cb` may be null.
+#[no_mangle]
+pub unsafe extern "C" fn e4e_duplicate_with_progress(
+    dm: *mut FfiDataManager,
+    roots_json: *const c_char,
+    cb: Option<ProgressFn>,
+) -> i32 {
+    let dm = &mut *dm;
+    let roots_str = match cstr_to_str(roots_json, "roots_json") { Ok(s) => s, Err(_) => return -1 };
+    let roots: Vec<String> = match serde_json::from_str(roots_str) {
+        Ok(v) => v,
+        Err(e) => { set_last_error(&format!("Invalid destinations JSON: {}", e)); return -1; }
+    };
+    let roots: Vec<PathBuf> = roots.iter().map(PathBuf::from).collect();
+
+    let ds = match dm.ensure_active_dataset() {
+        Ok(ds) => ds,
+        Err(e) => { set_last_error(&e.to_string()); return -1; }
+    };
+
+    match dataset::duplicate_dataset_into_roots_with_progress(ds, &roots, move |current, total| {
+        if let Some(f) = cb {
+            f(current, total);
+        }
+    }) {
+        Ok(_) => 0,
+        Err(e) => { set_last_error(&e.to_string()); -1 }
+    }
+}
+
 /// Validate the active dataset and return a JSON array of failure strings.
 /// On success, writes a heap-allocated JSON string to `*out` and returns 0.
 ///
@@ -1004,5 +1043,123 @@ pub unsafe extern "C" fn e4e_prune(dm: *mut FfiDataManager, out: *mut *mut c_cha
     match serde_json::to_string(&to_remove) {
         Ok(s) => write_string_out(s, out),
         Err(e) => { set_last_error(&e.to_string()); -1 }
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Tests (exercise the C ABI the desktop GUI uses)
+// ─────────────────────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::CString;
+    use tempfile::tempdir;
+
+    fn c(s: &str) -> CString {
+        CString::new(s).unwrap()
+    }
+
+    fn last_error() -> String {
+        unsafe { CStr::from_ptr(e4e_last_error()).to_string_lossy().into_owned() }
+    }
+
+    /// Creates a dataset with one mission and one committed file through the C ABI.
+    unsafe fn setup(tmp: &tempfile::TempDir) -> *mut FfiDataManager {
+        let cfg = c(tmp.path().join("cfg").to_str().unwrap());
+        let data_dir = tmp.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let dm = e4e_dm_load(cfg.as_ptr());
+        assert!(!dm.is_null(), "{}", last_error());
+
+        assert_eq!(
+            e4e_initialize_dataset(
+                dm,
+                c("2026-12-04").as_ptr(),
+                c("VZ").as_ptr(),
+                c("Caracas").as_ptr(),
+                c(data_dir.to_str().unwrap()).as_ptr(),
+            ),
+            0,
+            "{}",
+            last_error()
+        );
+        assert_eq!(
+            e4e_initialize_mission(
+                dm,
+                c("2026-12-04T09:00:00-04:00").as_ptr(),
+                c("lidar-01").as_ptr(),
+                c("VE").as_ptr(),
+                c("Distrito Capital").as_ptr(),
+                c("Caño Amarillo").as_ptr(),
+                c("Pass 1").as_ptr(),
+                c("").as_ptr(),
+            ),
+            0,
+            "{}",
+            last_error()
+        );
+
+        let src = tmp.path().join("scan.bin");
+        std::fs::write(&src, b"scan").unwrap();
+        let paths = c(&serde_json::to_string(&[src.to_str().unwrap()]).unwrap());
+        assert_eq!(e4e_add_files(dm, paths.as_ptr(), 0, std::ptr::null()), 0, "{}", last_error());
+        assert_eq!(e4e_commit(dm, 0), 0, "{}", last_error());
+        dm
+    }
+
+    #[test]
+    fn initialize_mission_via_ffi_succeeds() {
+        let tmp = tempdir().unwrap();
+        unsafe {
+            let dm = setup(&tmp);
+            e4e_dm_free(dm);
+        }
+    }
+
+    #[test]
+    fn duplicate_via_ffi_copies_into_named_folder_on_each_root() {
+        let tmp = tempdir().unwrap();
+        unsafe {
+            let dm = setup(&tmp);
+            let roots = [tmp.path().join("ssd_a"), tmp.path().join("ssd_ñ")];
+            let roots_json = c(&serde_json::to_string(
+                &roots.iter().map(|r| r.to_str().unwrap()).collect::<Vec<_>>(),
+            )
+            .unwrap());
+
+            assert_eq!(
+                e4e_duplicate_with_progress(dm, roots_json.as_ptr(), None),
+                0,
+                "{}",
+                last_error()
+            );
+            // Repeatable.
+            assert_eq!(
+                e4e_duplicate_with_progress(dm, roots_json.as_ptr(), None),
+                0,
+                "{}",
+                last_error()
+            );
+            for root in &roots {
+                let ds = root.join("2026.12.04.VZ.Caracas");
+                assert!(ds.join("manifest.json").exists());
+                assert!(ds.join("ED-00").join("Pass 1").join("scan.bin").exists());
+            }
+            // Not marked pushed.
+            assert!(!dm.as_mut().unwrap().ensure_active_dataset().unwrap().pushed);
+            e4e_dm_free(dm);
+        }
+    }
+
+    #[test]
+    fn duplicate_via_ffi_reports_bad_json() {
+        let tmp = tempdir().unwrap();
+        unsafe {
+            let dm = setup(&tmp);
+            assert_eq!(e4e_duplicate_with_progress(dm, c("not json").as_ptr(), None), -1);
+            assert!(last_error().contains("Invalid destinations JSON"));
+            e4e_dm_free(dm);
+        }
     }
 }

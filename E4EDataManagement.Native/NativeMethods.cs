@@ -125,6 +125,13 @@ internal static class NativeMethods
         [MarshalAs(UnmanagedType.LPStr)] string path,
         ProgressCallback? callback);
 
+    // UTF-8 so destination paths with non-ASCII characters reach Rust intact.
+    [DllImport(LibName, EntryPoint = "e4e_duplicate_with_progress")]
+    internal static extern int e4e_duplicate_with_progress(
+        IntPtr dm,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string rootsJson,
+        ProgressCallback? callback);
+
     [DllImport(LibName, CharSet = CharSet.Ansi, EntryPoint = "e4e_validate")]
     internal static extern int e4e_validate(IntPtr dm, out IntPtr @out);
 

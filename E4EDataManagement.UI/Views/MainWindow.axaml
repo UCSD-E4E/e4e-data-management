@@ -38,22 +38,45 @@
                         Margin="0,0,4,0" />
 
                 <Button Content="Validate"
-                        Command="{Binding ValidateAsyncCommand}"
+                        Command="{Binding ValidateCommand}"
                         Margin="0,0,4,0" />
 
                 <Button Content="Prune"
                         Command="{Binding PruneCommand}"
                         Margin="0,0,16,0" />
 
-                <!-- Push controls -->
-                <TextBlock Text="Push to:" VerticalAlignment="Center" Margin="0,0,4,0" />
-                <TextBox Text="{Binding PushPath}"
-                         Watermark="Destination directory…"
-                         Width="280"
-                         Margin="0,0,4,0" />
-                <Button Content="Push"
-                        Command="{Binding PushAsyncCommand}"
-                        Margin="0,0,0,0" />
+                <!-- Push controls (final copy to the NAS; marks the dataset pushed) -->
+                <StackPanel Orientation="Horizontal" Margin="0,0,16,0">
+                    <TextBlock Text="Push to:" VerticalAlignment="Center" Margin="0,0,4,0" />
+                    <TextBox Text="{Binding PushPath}"
+                             Watermark="NAS deployments folder…"
+                             Width="220"
+                             Margin="0,0,2,0" />
+                    <Button Content="…"
+                            Name="BrowsePushButton"
+                            ToolTip.Tip="Choose the push destination folder"
+                            Margin="0,0,4,0" />
+                    <Button Content="Push"
+                            Command="{Binding PushCommand}"
+                            ToolTip.Tip="Final copy to the NAS: requires a README and marks the dataset pushed" />
+                </StackPanel>
+
+                <!-- Duplicate controls (repeatable backup copies, e.g. field drives) -->
+                <StackPanel Orientation="Horizontal">
+                    <TextBlock Text="Duplicate to:" VerticalAlignment="Center" Margin="0,0,4,0" />
+                    <TextBox Text="{Binding DuplicatePaths}"
+                             Watermark="Drives, e.g. E:\; F:\"
+                             Width="220"
+                             Margin="0,0,2,0"
+                             ToolTip.Tip="One or more drives or folders separated by ';'. The dataset is copied into a folder with its own name on each." />
+                    <Button Content="…"
+                            Name="BrowseDuplicateButton"
+                            ToolTip.Tip="Add a duplicate destination folder"
+                            Margin="0,0,4,0" />
+                    <Button Content="Duplicate"
+                            Command="{Binding DuplicateCommand}"
+                            ToolTip.Tip="Backup copy to every destination; can be repeated and does not mark the dataset pushed" />
+                </StackPanel>
 
             </WrapPanel>
         </Border>

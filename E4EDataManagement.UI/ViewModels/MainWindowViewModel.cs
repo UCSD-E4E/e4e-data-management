@@ -13,6 +13,8 @@ namespace E4EDataManagement.UI.ViewModels;
 public partial class MainWindowViewModel : ViewModelBase
 {
     private readonly DataManager _dm;
+    private readonly string _settingsPath;
+    private readonly GuiSettings _settings;
 
     [ObservableProperty] private ObservableCollection<DatasetViewModel> _datasets = new();
     [ObservableProperty] private DatasetViewModel? _selectedDataset;
@@ -22,8 +24,15 @@ public partial class MainWindowViewModel : ViewModelBase
     [NotifyCanExecuteChangedFor(nameof(PushCommand))]
     private string _pushPath = string.Empty;
 
+    /// <summary>Duplicate destination roots (drives or folders), separated by ';'.</summary>
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(DuplicateCommand))]
+    private string _duplicatePaths = string.Empty;
+
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(PushCommand))]
+    [NotifyCanExecuteChangedFor(nameof(DuplicateCommand))]
+    [NotifyCanExecuteChangedFor(nameof(ValidateCommand))]
     private bool _isOperationRunning;
     [ObservableProperty] private double _operationProgress;
     [ObservableProperty] private string _progressText = string.Empty;
@@ -44,7 +53,82 @@ public partial class MainWindowViewModel : ViewModelBase
             throw new InvalidOperationException($"Failed to initialize DataManager: {ex.Message}", ex);
         }
 
+        _settingsPath = Path.Combine(configDir, GuiSettings.FileName);
+        _settings = GuiSettings.Load(_settingsPath);
+        _pushPath = _settings.PushPath;
+        _duplicatePaths = _settings.DuplicatePaths;
+
         RefreshCommand.Execute(null);
+    }
+
+    // ── Destination helpers ──────────────────────────────────────────────────
+
+    /// <summary>
+    /// Splits a destination list ("E:\; F:\", one per line, or a mix) into trimmed, unquoted,
+    /// de-duplicated entries, keeping their order.
+    /// </summary>
+    public static IReadOnlyList<string> ParseDestinations(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+            return Array.Empty<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var result = new List<string>();
+        foreach (var part in text.Split(new[] { ';', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            var entry = part.Trim().Trim('"').Trim();
+            if (entry.Length > 0 && seen.Add(entry))
+                result.Add(entry);
+        }
+        return result;
+    }
+
+    /// <summary>Appends <paramref name="added"/> to an existing destination list, skipping repeats.</summary>
+    public static string MergeDestinations(string? existing, IEnumerable<string> added) =>
+        string.Join("; ", ParseDestinations(string.Join(";", ParseDestinations(existing).Concat(added))));
+
+    /// <summary>Adds folders (e.g. from a folder picker) to <see cref="DuplicatePaths"/>.</summary>
+    public void AddDuplicateDestinations(IEnumerable<string> folders) =>
+        DuplicatePaths = MergeDestinations(DuplicatePaths, folders);
+
+    private void SaveSettings()
+    {
+        _settings.PushPath = PushPath.Trim();
+        _settings.DuplicatePaths = string.Join("; ", ParseDestinations(DuplicatePaths));
+        _settings.TrySave(_settingsPath);
+    }
+
+    /// <summary>
+    /// Runs <paramref name="work"/> on a background thread while driving the progress bar.
+    /// <paramref name="work"/> receives a <c>(current, total)</c> progress callback.
+    /// </summary>
+    private async Task<T> RunWithProgressAsync<T>(string verb, Func<Action<ulong, ulong>, T> work)
+    {
+        IsOperationRunning = true;
+        OperationProgress = 0;
+        ProgressText = $"{verb}…";
+        var sw = Stopwatch.StartNew();
+        try
+        {
+            return await Task.Run(() => work((current, total) =>
+            {
+                var elapsed = sw.Elapsed.TotalSeconds;
+                var eta = total > 0 && current > 0
+                    ? TimeSpan.FromSeconds(elapsed / current * (total - current))
+                    : (TimeSpan?)null;
+                var etaStr = eta.HasValue ? $"  ETA {eta.Value:hh\\:mm\\:ss}" : string.Empty;
+                Dispatcher.UIThread.Post(() =>
+                {
+                    OperationProgress = total > 0 ? (double)current / total * 100 : 0;
+                    ProgressText = $"{verb}… {current}/{total}{etaStr}";
+                });
+            }));
+        }
+        finally
+        {
+            IsOperationRunning = false;
+            OperationProgress = 0;
+            ProgressText = string.Empty;
+        }
     }
 
     // ── Derived state ────────────────────────────────────────────────────────
@@ -117,64 +201,70 @@ public partial class MainWindowViewModel : ViewModelBase
         }
 
         StatusText = $"Pushing to {path}…";
-        IsOperationRunning = true;
-        OperationProgress = 0;
-        ProgressText = string.Empty;
-        var sw = Stopwatch.StartNew();
         try
         {
-            await Task.Run(() => _dm.Push(path, (current, total) =>
+            await RunWithProgressAsync("Pushing", progress =>
             {
-                var elapsed = sw.Elapsed.TotalSeconds;
-                var eta = total > 0 && current > 0
-                    ? TimeSpan.FromSeconds(elapsed / current * (total - current))
-                    : (TimeSpan?)null;
-                var etaStr = eta.HasValue ? $"  ETA {eta.Value:mm\\:ss}" : string.Empty;
-                Dispatcher.UIThread.Post(() =>
-                {
-                    OperationProgress = total > 0 ? (double)current / total * 100 : 0;
-                    ProgressText = $"Pushing… {current}/{total}{etaStr}";
-                });
-            }));
+                _dm.Push(path, progress);
+                return true;
+            });
             StatusText = $"Push complete to {path}.";
+            SaveSettings();
             Refresh();
         }
         catch (E4EException ex)
         {
             StatusText = $"Push failed: {ex.Message}";
         }
-        finally
-        {
-            IsOperationRunning = false;
-            OperationProgress = 0;
-            ProgressText = string.Empty;
-        }
     }
 
-    /// <summary>Validate the active (or selected) dataset and show failures.</summary>
-    [RelayCommand]
-    private async Task ValidateAsync()
+    private bool CanDuplicateAsync() =>
+        ParseDestinations(DuplicatePaths).Count > 0 && !IsOperationRunning;
+
+    /// <summary>
+    /// Copy the active dataset into <c>&lt;dest&gt;/&lt;dataset name&gt;</c> on every destination
+    /// in <see cref="DuplicatePaths"/>.  Repeatable; does not mark the dataset pushed.
+    /// </summary>
+    [RelayCommand(CanExecute = nameof(CanDuplicateAsync))]
+    private async Task DuplicateAsync()
     {
-        IsOperationRunning = true;
-        OperationProgress = 0;
-        ProgressText = string.Empty;
-        ValidationOutput = string.Empty;
+        var roots = ParseDestinations(DuplicatePaths);
+        if (roots.Count == 0)
+        {
+            StatusText = "Enter at least one duplicate destination.";
+            return;
+        }
+
+        var list = string.Join(", ", roots);
+        StatusText = $"Duplicating to {list}…";
         var sw = Stopwatch.StartNew();
         try
         {
-            var failures = await Task.Run(() => _dm.ValidateFailures((current, total) =>
+            await RunWithProgressAsync("Duplicating", progress =>
             {
-                var elapsed = sw.Elapsed.TotalSeconds;
-                var eta = total > 0 && current > 0
-                    ? TimeSpan.FromSeconds(elapsed / current * (total - current))
-                    : (TimeSpan?)null;
-                var etaStr = eta.HasValue ? $"  ETA {eta.Value:mm\\:ss}" : string.Empty;
-                Dispatcher.UIThread.Post(() =>
-                {
-                    OperationProgress = total > 0 ? (double)current / total * 100 : 0;
-                    ProgressText = $"Validating… {current}/{total}{etaStr}";
-                });
-            }));
+                _dm.Duplicate(roots, progress);
+                return true;
+            });
+            StatusText = $"Duplicate complete to {list} ({sw.Elapsed:hh\\:mm\\:ss}) at {DateTime.Now:yyyy-MM-dd HH:mm}.";
+            SaveSettings();
+        }
+        catch (E4EException ex)
+        {
+            StatusText = $"Duplicate failed: {ex.Message}";
+        }
+    }
+
+    private bool CanValidateAsync() => !IsOperationRunning;
+
+    /// <summary>Validate the active (or selected) dataset and show failures.</summary>
+    [RelayCommand(CanExecute = nameof(CanValidateAsync))]
+    private async Task ValidateAsync()
+    {
+        ValidationOutput = string.Empty;
+        try
+        {
+            var failures = await RunWithProgressAsync("Validating", progress =>
+                _dm.ValidateFailures(progress));
             ValidationOutput = failures.Count == 0
                 ? "Validation passed — no failures found."
                 : string.Join(Environment.NewLine, failures);
@@ -183,12 +273,6 @@ public partial class MainWindowViewModel : ViewModelBase
         {
             ValidationOutput = $"Validation error: {ex.Message}";
             StatusText = $"Validation error: {ex.Message}";
-        }
-        finally
-        {
-            IsOperationRunning = false;
-            OperationProgress = 0;
-            ProgressText = string.Empty;
         }
     }
 

@@ -206,6 +206,28 @@ public sealed class DataManager : IDisposable
     }
 
     /// <summary>
+    /// Copies the active dataset into <c>&lt;root&gt;/&lt;dataset name&gt;</c> under each of
+    /// <paramref name="roots"/>, verifying every file.  Unlike <see cref="Push(string)"/>, this
+    /// does not require the dataset to be complete and does not mark it pushed, so it can be
+    /// repeated.  The callback receives <c>(current, total)</c> across all destinations.
+    /// </summary>
+    public void Duplicate(IEnumerable<string> roots, Action<ulong, ulong> onProgress)
+    {
+        ThrowIfDisposed();
+        var rootsJson = JsonSerializer.Serialize(roots.ToList(), JsonOptions);
+        ProgressCallback cb = (cur, tot) => onProgress(cur, tot);
+        var gcHandle = GCHandle.Alloc(cb);
+        try
+        {
+            Check(NativeMethods.e4e_duplicate_with_progress(_handle, rootsJson, cb));
+        }
+        finally
+        {
+            gcHandle.Free();
+        }
+    }
+
+    /// <summary>
     /// Pushes the active dataset to the given destination path, reporting progress via
     /// <paramref name="onProgress"/>.  The callback receives <c>(current, total)</c> file counts.
     /// </summary>

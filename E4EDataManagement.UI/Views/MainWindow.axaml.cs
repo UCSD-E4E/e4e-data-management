@@ -1,4 +1,5 @@
 using Avalonia.Controls;
+using Avalonia.Platform.Storage;
 using E4EDataManagement.UI.ViewModels;
 
 namespace E4EDataManagement.UI.Views;
@@ -40,5 +41,32 @@ public partial class MainWindow : Window
                     result.IsReadme,
                     string.IsNullOrWhiteSpace(result.Destination) ? null : result.Destination);
         };
+
+        this.FindControl<Button>("BrowsePushButton")!.Click += async (_, _) =>
+        {
+            var folders = await PickFoldersAsync("Select push destination folder", allowMultiple: false);
+            if (folders.Count > 0)
+                Vm.PushPath = folders[0];
+        };
+
+        this.FindControl<Button>("BrowseDuplicateButton")!.Click += async (_, _) =>
+        {
+            var folders = await PickFoldersAsync("Add duplicate destination folder(s)", allowMultiple: true);
+            if (folders.Count > 0)
+                Vm.AddDuplicateDestinations(folders);
+        };
+    }
+
+    private async Task<List<string>> PickFoldersAsync(string title, bool allowMultiple)
+    {
+        var folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+        {
+            Title = title,
+            AllowMultiple = allowMultiple
+        });
+        return folders
+            .Select(f => f.TryGetLocalPath() ?? f.Path.LocalPath)
+            .Where(p => !string.IsNullOrEmpty(p))
+            .ToList();
     }
 }
