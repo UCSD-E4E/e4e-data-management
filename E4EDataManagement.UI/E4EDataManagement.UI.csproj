@@ -51,4 +51,14 @@
     <Message Text="Copied $(NativeLibFile) → $(OutDir)" Importance="High" />
   </Target>
 
+  <!-- CopyRustNative only copies into the build OutDir; `dotnet publish` does not pick that
+       file up, so copy the native library into the publish directory as well. -->
+  <Target Name="PublishRustNative" AfterTargets="Publish"
+          Condition="'$(SkipNativeRustBuild)' != 'true'">
+    <Copy SourceFiles="$(RustOutDir)\$(NativeLibFile)"
+          DestinationFolder="$(PublishDir)"
+          SkipUnchangedFiles="true" />
+    <Message Text="Copied $(NativeLibFile) → $(PublishDir)" Importance="High" />
+  </Target>
+
 </Project>

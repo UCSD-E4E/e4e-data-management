@@ -14,7 +14,7 @@ Download and install the latest `e4edm` release from the [GitHub releases page](
 
 ### Desktop GUI
 
-Download the latest `E4EDataManagement` release for your platform (Windows, macOS, Linux) from the [GitHub releases page](https://github.com/UCSD-E4E/e4e-data-management/releases). The GUI reads and writes the same configuration and dataset state as the CLI, so both tools can be used interchangeably.
+Download the `E4EDataManagement-<version>-<platform>.zip` archive for your platform (`win-x64`, `osx-arm64` or `linux-x64`) from the [GitHub releases page](https://github.com/UCSD-E4E/e4e-data-management/releases), extract it and run `E4EDataManagement.UI` (`E4EDataManagement.UI.exe` on Windows). The builds are self-contained, so no .NET runtime is needed. They are not code-signed: on Windows, choose *More info → Run anyway* in SmartScreen; on macOS, run `xattr -dr com.apple.quarantine <extracted folder>` before launching. The GUI reads and writes the same configuration and dataset state as the CLI, so both tools can be used interchangeably.
 
 ---
 

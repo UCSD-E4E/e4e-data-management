@@ -1,0 +1,107 @@
+name: Build Desktop GUI
+
+# Publishes self-contained builds of the Avalonia desktop GUI (E4EDataManagement.UI)
+# for Windows, macOS and Linux.
+#
+# - Called from release.yml with `release-tag` set: the archives are uploaded to that
+#   GitHub release.
+# - Run on pull requests / manually: the archives are kept as workflow artifacts only,
+#   so the packaging can be checked without cutting a release.
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Git ref to build
+        type: string
+        required: true
+      release-tag:
+        description: Release tag to upload the archives to (empty = do not upload)
+        type: string
+        default: ""
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "E4EDataManagement.UI/**"
+      - "E4EDataManagement.Native/**"
+      - "src/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/build-gui.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  build-gui:
+    name: Build GUI (${{ matrix.rid }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            rid: win-x64
+          - os: macos-latest
+            rid: osx-arm64
+          - os: ubuntu-latest
+            rid: linux-x64
+    runs-on: ${{ matrix.os }}
+
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        ref: ${{ inputs.ref || github.ref }}
+
+    - uses: dtolnay/rust-toolchain@stable
+
+    - uses: actions/setup-dotnet@v4
+      with:
+        dotnet-version: "10.0.x"
+
+    - name: Compute archive name
+      id: name
+      shell: bash
+      run: |
+        version="${{ inputs.release-tag }}"
+        if [ -z "$version" ]; then version="$(git rev-parse --short HEAD)"; fi
+        echo "archive=E4EDataManagement-${version}-${{ matrix.rid }}.zip" >> "$GITHUB_OUTPUT"
+
+    # The UI project's BuildRustNative target runs `cargo build --no-default-features --release`
+    # and PublishRustNative copies the resulting _core library into the publish directory.
+    - name: Publish
+      run: >
+        dotnet publish E4EDataManagement.UI
+        -c Release
+        -r ${{ matrix.rid }}
+        --self-contained true
+        -p:PublishSingleFile=false
+        -o publish
+
+    - name: Check native library is present
+      shell: bash
+      run: |
+        ls -la publish
+        ls publish | grep -E '^(_core\.dll|lib_core\.dylib|lib_core\.so)$'
+
+    - name: Package (Windows)
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: Compress-Archive -Path publish/* -DestinationPath "${{ steps.name.outputs.archive }}"
+
+    - name: Package (macOS / Linux)
+      if: runner.os != 'Windows'
+      shell: bash
+      run: cd publish && zip -r "../${{ steps.name.outputs.archive }}" .
+
+    - name: Upload workflow artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ steps.name.outputs.archive }}
+        path: ${{ steps.name.outputs.archive }}
+
+    - name: Upload to release
+      if: inputs.release-tag != ''
+      shell: bash
+      env:
+        GH_TOKEN: ${{ secrets.RELEASER || github.token }}
+      run: gh release upload "${{ inputs.release-tag }}" "${{ steps.name.outputs.archive }}" --clobber
