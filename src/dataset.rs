@@ -424,6 +424,22 @@ pub fn commit_mission_files(
     state: &mut DatasetState,
     mission_name: &str,
 ) -> Result<Vec<PathBuf>> {
+    commit_mission_files_with_progress(state, mission_name, |_, _| {})
+}
+
+/// Commit staged mission files, calling `progress(current, total)` after each file
+/// is copied and verified.
+///
+/// If a copy fails, the mission's staged list is left unchanged, so committing again
+/// retries every staged file (already-copied files are simply overwritten).
+pub fn commit_mission_files_with_progress<F>(
+    state: &mut DatasetState,
+    mission_name: &str,
+    progress: F,
+) -> Result<Vec<PathBuf>>
+where
+    F: Fn(u64, u64),
+{
     let mission_idx = state
         .missions
         .iter()
@@ -435,13 +451,21 @@ pub fn commit_mission_files(
 
     let mut committed: Vec<PathBuf> = Vec::new();
     let mut committed_with_hashes: Vec<(PathBuf, String)> = Vec::new();
-    for sf in &staged {
+    let total = staged.len() as u64;
+    for (i, sf) in staged.iter().enumerate() {
         let src = PathBuf::from(&sf.origin_path);
         let dst = PathBuf::from(&sf.target_path);
         if let Some(parent) = dst.parent() {
             fs::create_dir_all(parent)?;
         }
-        fs::copy(&src, &dst)?;
+        fs::copy(&src, &dst).map_err(|e| {
+            E4EError::Runtime(format!(
+                "Cannot copy '{}' to '{}': {}",
+                src.display(),
+                dst.display(),
+                e
+            ))
+        })?;
         // Verify the copy is intact by recomputing the hash of the destination.
         let actual_hash = manifest::compute_file_hash(&dst)?;
         if actual_hash != sf.hash {
@@ -452,6 +476,7 @@ pub fn commit_mission_files(
         }
         committed.push(dst.clone());
         committed_with_hashes.push((dst, sf.hash.clone()));
+        progress(i as u64 + 1, total);
     }
 
     // Update mission manifest using pre-computed hashes (no re-read of file contents)
@@ -580,6 +605,50 @@ pub fn commit_dataset_files(state: &mut DatasetState) -> Result<Vec<PathBuf>> {
     db.add_dataset_committed_files(&committed_strs)?;
 
     Ok(committed)
+}
+
+/// Number of files committed by [`commit_all_staged_with_progress`].
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct CommitSummary {
+    pub mission_files: usize,
+    pub dataset_files: usize,
+}
+
+/// Commit everything staged in the dataset: every mission with staged files, then the
+/// dataset-level staged files (README).  Progress counts staged entries across all of
+/// them as one `(current, total)` sequence.  A failure stops at that mission, leaving
+/// it and anything after it staged so committing again retries them.
+pub fn commit_all_staged_with_progress<F>(
+    state: &mut DatasetState,
+    progress: F,
+) -> Result<CommitSummary>
+where
+    F: Fn(u64, u64),
+{
+    let missions: Vec<(String, u64)> = state
+        .missions
+        .iter()
+        .filter(|m| !m.staged_files.is_empty())
+        .map(|m| (m.record.name.clone(), m.staged_files.len() as u64))
+        .collect();
+    let dataset_staged = state.staged_files.len() as u64;
+    let total = missions.iter().map(|(_, n)| n).sum::<u64>() + dataset_staged;
+
+    let mut summary = CommitSummary::default();
+    let mut offset = 0u64;
+    for (name, count) in &missions {
+        let committed = commit_mission_files_with_progress(state, name, |current, _| {
+            progress(offset + current, total)
+        })
+        .map_err(|e| E4EError::Runtime(format!("Mission '{}': {}", name, error_text(e))))?;
+        summary.mission_files += committed.len();
+        offset += count;
+    }
+    if dataset_staged > 0 {
+        summary.dataset_files = commit_dataset_files(state)?.len();
+        progress(total, total);
+    }
+    Ok(summary)
 }
 
 /// Validate the dataset against its manifest (hash check).
@@ -1575,6 +1644,103 @@ mod tests {
 
         let err = remove_mission(&mut state, "ED-00 nonexistent").unwrap_err();
         assert!(err.to_string().contains("Mission not found"));
+    }
+
+    // ── commit_all_staged_with_progress ──────────────────────────
+
+    #[test]
+    fn commit_all_commits_every_mission_and_readme() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path().join("ds");
+        let mut state = create_dataset(&root, "2023-03-02").unwrap();
+        add_mission(&mut state, &meta("2023-03-02T10:00:00+00:00", "M1")).unwrap();
+        add_mission(&mut state, &meta("2023-03-02T11:00:00+00:00", "M2")).unwrap();
+        let a = tmp.path().join("a.bin");
+        let b = tmp.path().join("b.bin");
+        let c = tmp.path().join("c.bin");
+        let readme = tmp.path().join("README.md");
+        fs::write(&a, b"a").unwrap();
+        fs::write(&b, b"b").unwrap();
+        fs::write(&c, b"c").unwrap();
+        fs::write(&readme, b"# readme").unwrap();
+        stage_mission_files(&mut state, "ED-00 M1", &[a, b], None).unwrap();
+        stage_mission_files(&mut state, "ED-00 M2", &[c], None).unwrap();
+        stage_dataset_files(&mut state, &[readme]).unwrap();
+
+        let seen = std::sync::Mutex::new(Vec::new());
+        let summary =
+            commit_all_staged_with_progress(&mut state, |c, t| seen.lock().unwrap().push((c, t)))
+                .unwrap();
+
+        assert_eq!(summary, CommitSummary { mission_files: 3, dataset_files: 1 });
+        assert!(state.missions.iter().all(|m| m.staged_files.is_empty()));
+        assert!(state.staged_files.is_empty());
+        assert!(root.join("ED-00").join("M2").join("c.bin").exists());
+        assert!(root.join("README.md").exists());
+        check_complete(&state).unwrap();
+        validate_dataset(&root).unwrap();
+        assert!(validate_dataset_failures(&root).unwrap().is_empty());
+
+        let seen = seen.into_inner().unwrap();
+        assert_eq!(seen.last(), Some(&(4, 4)));
+        assert!(seen.windows(2).all(|w| w[0].0 <= w[1].0));
+
+        // Persisted: a reload sees nothing staged.
+        let reloaded = load_dataset_state(&root).unwrap();
+        assert!(reloaded.missions.iter().all(|m| m.staged_files.is_empty()));
+        assert!(reloaded.staged_files.is_empty());
+    }
+
+    #[test]
+    fn commit_all_with_nothing_staged_is_a_no_op() {
+        let tmp = tempdir().unwrap();
+        let mut state = make_committed_dataset(&tmp, "ds");
+        let summary = commit_all_staged_with_progress(&mut state, |_, _| {}).unwrap();
+        assert_eq!(summary, CommitSummary::default());
+    }
+
+    #[test]
+    fn commit_all_failure_keeps_files_staged_and_retry_succeeds() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path().join("ds");
+        let mut state = create_dataset(&root, "2023-03-02").unwrap();
+        add_mission(&mut state, &meta("2023-03-02T10:00:00+00:00", "M1")).unwrap();
+        let a = tmp.path().join("a.bin");
+        let b = tmp.path().join("b.bin");
+        fs::write(&a, b"a").unwrap();
+        fs::write(&b, b"b").unwrap();
+        stage_mission_files(&mut state, "ED-00 M1", &[a.clone(), b.clone()], None).unwrap();
+
+        // The second source disappears (e.g. card pulled) before commit.
+        fs::rename(&b, tmp.path().join("b.moved")).unwrap();
+        let err = commit_all_staged_with_progress(&mut state, |_, _| {}).unwrap_err();
+        assert!(err.to_string().contains("ED-00 M1"), "{}", err);
+        assert!(err.to_string().contains("b.bin"), "{}", err);
+        assert_eq!(state.missions[0].staged_files.len(), 2);
+        assert_eq!(load_dataset_state(&root).unwrap().missions[0].staged_files.len(), 2);
+
+        // Card back in: retry commits everything.
+        fs::rename(tmp.path().join("b.moved"), &b).unwrap();
+        let summary = commit_all_staged_with_progress(&mut state, |_, _| {}).unwrap();
+        assert_eq!(summary.mission_files, 2);
+        assert!(state.missions[0].staged_files.is_empty());
+        assert!(validate_dataset_failures(&root).unwrap().is_empty());
+    }
+
+    #[test]
+    fn commit_all_rejects_a_changed_source() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path().join("ds");
+        let mut state = create_dataset(&root, "2023-03-02").unwrap();
+        add_mission(&mut state, &meta("2023-03-02T10:00:00+00:00", "M1")).unwrap();
+        let a = tmp.path().join("a.bin");
+        fs::write(&a, b"original").unwrap();
+        stage_mission_files(&mut state, "ED-00 M1", std::slice::from_ref(&a), None).unwrap();
+        fs::write(&a, b"modified after staging").unwrap();
+
+        let err = commit_all_staged_with_progress(&mut state, |_, _| {}).unwrap_err();
+        assert!(err.to_string().contains("Hash mismatch"), "{}", err);
+        assert_eq!(state.missions[0].staged_files.len(), 1);
     }
 
     // ── duplicate_dataset_into_roots_with_progress ───────────────

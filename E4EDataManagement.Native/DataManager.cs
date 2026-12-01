@@ -198,6 +198,28 @@ public sealed class DataManager : IDisposable
         Check(NativeMethods.e4e_commit(_handle, readme ? 1 : 0));
     }
 
+    /// <summary>
+    /// Commits everything staged in the active dataset: every mission's staged files, then
+    /// dataset-level files such as the README.  Files stay staged if their commit fails, so
+    /// calling this again retries them.  The callback receives <c>(current, total)</c> staged
+    /// entries.
+    /// </summary>
+    public CommitSummary CommitAll(Action<ulong, ulong> onProgress)
+    {
+        ThrowIfDisposed();
+        ProgressCallback cb = (cur, tot) => onProgress(cur, tot);
+        var gcHandle = GCHandle.Alloc(cb);
+        try
+        {
+            Check(NativeMethods.e4e_commit_all_with_progress(_handle, out IntPtr ptr, cb));
+            return DeserializeOrThrow<CommitSummary>(ReadAndFreeString(ptr));
+        }
+        finally
+        {
+            gcHandle.Free();
+        }
+    }
+
     /// <summary>Pushes the active dataset to the given destination path.</summary>
     public void Push(string path)
     {

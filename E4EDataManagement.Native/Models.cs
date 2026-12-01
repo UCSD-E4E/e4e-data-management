@@ -17,6 +17,13 @@ public record MissionInfo(
     [property: JsonPropertyName("committed_files")] int CommittedFiles);
 
 /// <summary>
+/// Number of files committed by <see cref="DataManager.CommitAll"/>.
+/// </summary>
+public record CommitSummary(
+    [property: JsonPropertyName("mission_files")] int MissionFiles,
+    [property: JsonPropertyName("dataset_files")] int DatasetFiles);
+
+/// <summary>
 /// Represents a dataset as returned by the FFI layer.
 /// </summary>
 public record DatasetInfo(

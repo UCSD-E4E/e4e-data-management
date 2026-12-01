@@ -146,6 +146,7 @@ Launch `E4EDataManagement` to open the GUI. It shares the same configuration dir
 | **New Dataset** | Opens a form to create a new dataset (date, project, location, directory) |
 | **New Mission** | Opens a form to create a mission in the active dataset (enabled when a dataset is active) |
 | **Add Files** | Opens a file picker to stage files into the active mission (enabled when a mission is active) |
+| **Commit** | Copies all staged files (missions and README) into the dataset and verifies them; failed files stay staged for a retry |
 | **Refresh** | Reloads dataset and mission state from disk |
 | **Validate** | Runs validation on the active dataset and displays any failures |
 | **Prune** | Removes pushed and missing datasets |

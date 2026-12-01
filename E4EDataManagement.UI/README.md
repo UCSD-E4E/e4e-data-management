@@ -102,6 +102,7 @@ E4EDataManagement.Native/            # P/Invoke wrapper (referenced by UI)
 | **New Dataset** | Always | Opens a form to create a dataset (date, project, location, directory with folder picker) |
 | **New Mission** | A dataset is active | Opens a form to create a mission (timestamp, device, country, region, site, name, notes) |
 | **Add Files** | A mission is active | Opens a file picker to stage files into the active mission (with optional destination subfolder and readme flag) |
+| **Commit** | A dataset is active | Copies everything staged (every mission's files and a staged README) into the dataset, verifying each file's SHA-256, with a progress bar. Files whose copy fails stay staged, so clicking Commit again retries them |
 | **Refresh** | Always | Reload the dataset list and status from disk |
 | **Validate** | Always | Run SHA-256 validation on the active dataset; failures appear below the missions grid |
 | **Prune** | Always | Remove datasets that have been pushed or are no longer on disk |

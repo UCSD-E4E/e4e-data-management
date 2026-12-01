@@ -33,6 +33,7 @@ public partial class MainWindowViewModel : ViewModelBase
     [NotifyCanExecuteChangedFor(nameof(PushCommand))]
     [NotifyCanExecuteChangedFor(nameof(DuplicateCommand))]
     [NotifyCanExecuteChangedFor(nameof(ValidateCommand))]
+    [NotifyCanExecuteChangedFor(nameof(CommitCommand))]
     private bool _isOperationRunning;
     [ObservableProperty] private double _operationProgress;
     [ObservableProperty] private string _progressText = string.Empty;
@@ -180,11 +181,36 @@ public partial class MainWindowViewModel : ViewModelBase
 
             OnPropertyChanged(nameof(HasActiveDataset));
             OnPropertyChanged(nameof(HasActiveMission));
+            CommitCommand.NotifyCanExecuteChanged();
         }
         catch (E4EException ex)
         {
             StatusText = $"Error refreshing: {ex.Message}";
         }
+    }
+
+    private bool CanCommitAsync() => HasActiveDataset && !IsOperationRunning;
+
+    /// <summary>
+    /// Commit everything staged in the active dataset (mission files and README): copy into
+    /// the dataset and verify each file's hash.  Failed files stay staged for a retry.
+    /// </summary>
+    [RelayCommand(CanExecute = nameof(CanCommitAsync))]
+    private async Task CommitAsync()
+    {
+        StatusText = "Committing staged files…";
+        try
+        {
+            var summary = await RunWithProgressAsync("Committing", progress => _dm.CommitAll(progress));
+            StatusText = summary.MissionFiles + summary.DatasetFiles == 0
+                ? "Nothing staged to commit."
+                : $"Committed {summary.MissionFiles} mission file(s) and {summary.DatasetFiles} dataset file(s).";
+        }
+        catch (E4EException ex)
+        {
+            StatusText = $"Commit failed (files not committed are still staged; fix the problem and commit again): {ex.Message}";
+        }
+        Refresh();
     }
 
     private bool CanPushAsync() => !string.IsNullOrWhiteSpace(PushPath) && !IsOperationRunning;
@@ -340,8 +366,8 @@ public partial class MainWindowViewModel : ViewModelBase
         try
         {
             await Task.Run(() => _dm.AddFiles(paths, readme, destination));
-            StatusText = "Files added.";
             Refresh();
+            StatusText = "Files staged. Click Commit to copy them into the dataset.";
         }
         catch (E4EException ex)
         {

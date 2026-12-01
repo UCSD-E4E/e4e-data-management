@@ -120,6 +120,12 @@ internal static class NativeMethods
     [DllImport(LibName, EntryPoint = "e4e_commit")]
     internal static extern int e4e_commit(IntPtr dm, int readme);
 
+    [DllImport(LibName, EntryPoint = "e4e_commit_all_with_progress")]
+    internal static extern int e4e_commit_all_with_progress(
+        IntPtr dm,
+        out IntPtr @out,
+        ProgressCallback? callback);
+
     [DllImport(LibName, EntryPoint = "e4e_push")]
     internal static extern int e4e_push(
         IntPtr dm,

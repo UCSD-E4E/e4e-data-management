@@ -31,6 +31,11 @@
                 <Button Content="Add Files"
                         Name="AddFilesButton"
                         IsEnabled="{Binding HasActiveMission}"
+                        Margin="0,0,4,0" />
+
+                <Button Content="Commit"
+                        Command="{Binding CommitCommand}"
+                        ToolTip.Tip="Copy all staged files (and a staged README) into the dataset and verify them"
                         Margin="0,0,16,0" />
 
                 <Button Content="Refresh"

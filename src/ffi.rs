@@ -727,6 +727,50 @@ pub unsafe extern "C" fn e4e_commit(dm: *mut FfiDataManager, readme: i32) -> i32
     0
 }
 
+/// Commit everything staged in the active dataset (every mission's staged files, then
+/// dataset-level files such as the README), with a progress callback `cb(current, total)`
+/// over staged entries.  Pass NULL for no progress.  On success writes
+/// `{"mission_files": n, "dataset_files": m}` to `*out` and returns 0.
+///
+/// # Safety
+/// `dm` and `out` must be valid non-null pointers.  `cb` may be null.
+#[no_mangle]
+pub unsafe extern "C" fn e4e_commit_all_with_progress(
+    dm: *mut FfiDataManager,
+    out: *mut *mut c_char,
+    cb: Option<ProgressFn>,
+) -> i32 {
+    let dm = &mut *dm;
+    let ds = match dm.ensure_active_dataset() {
+        Ok(ds) => ds,
+        Err(e) => { set_last_error(&e.to_string()); return -1; }
+    };
+
+    let result = dataset::commit_all_staged_with_progress(ds, move |current, total| {
+        if let Some(f) = cb {
+            f(current, total);
+        }
+    });
+
+    // Save whatever was committed, even if a later mission failed.
+    dm.sync_active_dataset_info();
+    let saved = dm.inner.save();
+
+    let summary = match result {
+        Ok(s) => s,
+        Err(e) => { set_last_error(&e.to_string()); return -1; }
+    };
+    if let Err(e) = saved {
+        set_last_error(&e.to_string());
+        return -1;
+    }
+    let json = serde_json::json!({
+        "mission_files": summary.mission_files,
+        "dataset_files": summary.dataset_files,
+    });
+    write_string_out(json.to_string(), out)
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Progress callback type
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1148,6 +1192,35 @@ mod tests {
             }
             // Not marked pushed.
             assert!(!dm.as_mut().unwrap().ensure_active_dataset().unwrap().pushed);
+            e4e_dm_free(dm);
+        }
+    }
+
+    #[test]
+    fn commit_all_via_ffi_commits_staged_mission_and_readme() {
+        let tmp = tempdir().unwrap();
+        unsafe {
+            let dm = setup(&tmp);
+            let more = tmp.path().join("más.bin");
+            let readme = tmp.path().join("README.md");
+            std::fs::write(&more, b"more").unwrap();
+            std::fs::write(&readme, b"# VZ").unwrap();
+            let p = c(&serde_json::to_string(&[more.to_str().unwrap()]).unwrap());
+            assert_eq!(e4e_add_files(dm, p.as_ptr(), 0, std::ptr::null()), 0, "{}", last_error());
+            let r = c(&serde_json::to_string(&[readme.to_str().unwrap()]).unwrap());
+            assert_eq!(e4e_add_files(dm, r.as_ptr(), 1, std::ptr::null()), 0, "{}", last_error());
+
+            let mut out: *mut c_char = std::ptr::null_mut();
+            assert_eq!(e4e_commit_all_with_progress(dm, &mut out, None), 0, "{}", last_error());
+            let json: serde_json::Value =
+                serde_json::from_str(CStr::from_ptr(out).to_str().unwrap()).unwrap();
+            e4e_string_free(out);
+            assert_eq!(json["mission_files"], 1);
+            assert_eq!(json["dataset_files"], 1);
+
+            let ds = dm.as_mut().unwrap().ensure_active_dataset().unwrap();
+            assert!(ds.root.join("ED-00").join("Pass 1").join("más.bin").exists());
+            dataset::check_complete(ds).unwrap();
             e4e_dm_free(dm);
         }
     }
