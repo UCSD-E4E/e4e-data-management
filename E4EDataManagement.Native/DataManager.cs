@@ -32,7 +32,7 @@ public sealed class DataManager : IDisposable
     {
         if (NativeMethods.e4e_default_config_dir(out IntPtr ptr) != 0)
             throw new E4EException($"Failed to get default config dir: {NativeMethods.LastError}");
-        var path = Marshal.PtrToStringAnsi(ptr) ?? string.Empty;
+        var path = Marshal.PtrToStringUTF8(ptr) ?? string.Empty;
         NativeMethods.e4e_string_free(ptr);
         return path;
     }
@@ -67,7 +67,7 @@ public sealed class DataManager : IDisposable
     /// </summary>
     private static string ReadAndFreeString(IntPtr ptr)
     {
-        var s = Marshal.PtrToStringAnsi(ptr) ?? string.Empty;
+        var s = Marshal.PtrToStringUTF8(ptr) ?? string.Empty;
         NativeMethods.e4e_string_free(ptr);
         return s;
     }
@@ -150,7 +150,7 @@ public sealed class DataManager : IDisposable
             if (mission != null)
             {
                 // Marshal the string manually so we can pass a nullable pointer.
-                var bytes = System.Text.Encoding.ASCII.GetBytes(mission + '\0');
+                var bytes = System.Text.Encoding.UTF8.GetBytes(mission + '\0');
                 gcHandle = GCHandle.Alloc(bytes, GCHandleType.Pinned);
                 missionPtr = gcHandle.Value.AddrOfPinnedObject();
             }
@@ -178,7 +178,7 @@ public sealed class DataManager : IDisposable
         {
             if (destination != null)
             {
-                var bytes = System.Text.Encoding.ASCII.GetBytes(destination + '\0');
+                var bytes = System.Text.Encoding.UTF8.GetBytes(destination + '\0');
                 gcHandle = GCHandle.Alloc(bytes, GCHandleType.Pinned);
                 destPtr = gcHandle.Value.AddrOfPinnedObject();
             }
