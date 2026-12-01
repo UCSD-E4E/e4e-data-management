@@ -213,10 +213,10 @@
                                                Width="150" />
                             <DataGridTextColumn Header="Staged"
                                                Binding="{Binding StagedFiles}"
-                                               Width="70" />
+                                               Width="Auto" />
                             <DataGridTextColumn Header="Committed"
                                                Binding="{Binding CommittedFiles}"
-                                               Width="90" />
+                                               Width="Auto" />
                         </DataGrid.Columns>
                     </DataGrid>
                 </StackPanel>
