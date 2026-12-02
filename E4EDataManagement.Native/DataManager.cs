@@ -268,6 +268,19 @@ public sealed class DataManager : IDisposable
         }
     }
 
+    /// <summary>
+    /// Cancels the push or duplicate in progress; safe to call from any thread while it runs.
+    /// Copies in progress stop within one chunk and files already copied stay, so a re-run
+    /// resumes.  The running call then throws with "Operation cancelled".
+    /// </summary>
+    public static void CancelCopy() => NativeMethods.e4e_cancel();
+
+    /// <summary>
+    /// Sets how many files push and duplicate copy at once per destination; 0 = one per CPU
+    /// core.  Hard drives do best with 1 or 2.
+    /// </summary>
+    public static void SetCopyJobs(int jobs) => NativeMethods.e4e_set_copy_jobs((uint)Math.Max(0, jobs));
+
     /// <summary>Validates the active dataset and returns a list of failure messages.</summary>
     public List<string> ValidateFailures()
     {
@@ -303,6 +316,16 @@ public sealed class DataManager : IDisposable
     {
         ThrowIfDisposed();
         Check(NativeMethods.e4e_remove_mission(_handle, dataset, mission));
+    }
+
+    /// <summary>
+    /// Unstages every staged file of the active mission (the CLI's <c>reset</c>).  A staged
+    /// README stays staged and no file is deleted.  Does nothing when no mission is active.
+    /// </summary>
+    public void ClearStaged()
+    {
+        ThrowIfDisposed();
+        Check(NativeMethods.e4e_reset(_handle));
     }
 
     /// <summary>

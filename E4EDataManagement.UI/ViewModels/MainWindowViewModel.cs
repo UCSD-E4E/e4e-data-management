@@ -40,9 +40,11 @@ public partial class MainWindowViewModel : ViewModelBase
     [NotifyCanExecuteChangedFor(nameof(ValidateCommand))]
     [NotifyCanExecuteChangedFor(nameof(CommitCommand))]
     [NotifyCanExecuteChangedFor(nameof(PruneCommand))]
+    [NotifyCanExecuteChangedFor(nameof(ClearStagedCommand))]
     [NotifyCanExecuteChangedFor(nameof(ActivateDatasetCommand))]
     [NotifyCanExecuteChangedFor(nameof(ActivateMissionCommand))]
     [NotifyPropertyChangedFor(nameof(CanCreateDataset))]
+    [NotifyPropertyChangedFor(nameof(IsIdle))]
     [NotifyPropertyChangedFor(nameof(CanCreateMission))]
     [NotifyPropertyChangedFor(nameof(CanStageData))]
     private bool _isOperationRunning;
@@ -55,6 +57,22 @@ public partial class MainWindowViewModel : ViewModelBase
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CanEditDuplicatePaths))]
     private bool _isDuplicating;
+
+    /// <summary>A push or duplicate is running, so Cancel applies.</summary>
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(CancelCommand))]
+    private bool _isCancellable;
+
+    /// <summary>Cancel was clicked for the running push or duplicate.</summary>
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(CancelCommand))]
+    private bool _cancelRequested;
+
+    /// <summary>
+    /// Files push and duplicate copy at once per destination (0 = one per CPU core).  Decimal
+    /// for the NumericUpDown; stored as an int.
+    /// </summary>
+    [ObservableProperty] private decimal? _copyJobs;
 
     [ObservableProperty] private double _operationProgress;
     [ObservableProperty] private string _progressText = string.Empty;
@@ -79,6 +97,8 @@ public partial class MainWindowViewModel : ViewModelBase
         _settings = GuiSettings.Load(_settingsPath);
         _pushPath = _settings.PushPath;
         _duplicatePaths = _settings.DuplicatePaths;
+        _copyJobs = Math.Max(0, _settings.CopyJobs);
+        DataManager.SetCopyJobs(_settings.CopyJobs);
 
         RefreshCommand.Execute(null);
     }
@@ -111,6 +131,31 @@ public partial class MainWindowViewModel : ViewModelBase
     /// <summary>Adds folders (e.g. from a folder picker) to <see cref="DuplicatePaths"/>.</summary>
     public void AddDuplicateDestinations(IEnumerable<string> folders) =>
         DuplicatePaths = MergeDestinations(DuplicatePaths, folders);
+
+    /// <summary>No operation is running.</summary>
+    public bool IsIdle => !IsOperationRunning;
+
+    partial void OnCopyJobsChanged(decimal? value)
+    {
+        var jobs = (int)Math.Clamp(value ?? 0, 0, 64);
+        DataManager.SetCopyJobs(jobs);
+        if (_settings.CopyJobs == jobs)
+            return;
+        // Saved on its own: SaveSettings would also store an unconfirmed edit of PushPath.
+        _settings.CopyJobs = jobs;
+        _settings.TrySave(_settingsPath);
+    }
+
+    private bool CanCancel() => IsCancellable && !CancelRequested;
+
+    /// <summary>Cancel the running push or duplicate.</summary>
+    [RelayCommand(CanExecute = nameof(CanCancel))]
+    private void Cancel()
+    {
+        CancelRequested = true;
+        ProgressText = "Cancelling… (copies in progress stop at their next chunk)";
+        DataManager.CancelCopy();
+    }
 
     /// <summary>Where the staging pickers open: the folder data was last staged from.</summary>
     public string StagingSourcePath => _settings.StagingSourcePath;
@@ -239,6 +284,7 @@ public partial class MainWindowViewModel : ViewModelBase
             OnPropertyChanged(nameof(CanCreateMission));
             OnPropertyChanged(nameof(CanStageData));
             CommitCommand.NotifyCanExecuteChanged();
+            ClearStagedCommand.NotifyCanExecuteChanged();
             // Which dataset and mission are active may have changed (New Dataset, New Mission,
             // the CLI): Set Active depends on that, not only on the selection.
             ActivateDatasetCommand.NotifyCanExecuteChanged();
@@ -313,6 +359,7 @@ public partial class MainWindowViewModel : ViewModelBase
 
         StatusText = $"Pushing to {path}…";
         IsPushing = true;
+        IsCancellable = true;
         try
         {
             await RunWithProgressAsync("Pushing", progress =>
@@ -326,11 +373,15 @@ public partial class MainWindowViewModel : ViewModelBase
         }
         catch (E4EException ex)
         {
-            StatusText = $"Push failed: {ex.Message}";
+            StatusText = CancelRequested
+                ? "Push cancelled. Files already copied are kept; push again to resume."
+                : $"Push failed: {ex.Message}";
         }
         finally
         {
             IsPushing = false;
+            IsCancellable = false;
+            CancelRequested = false;
         }
     }
 
@@ -355,6 +406,7 @@ public partial class MainWindowViewModel : ViewModelBase
         StatusText = $"Duplicating to {list}…";
         var sw = Stopwatch.StartNew();
         IsDuplicating = true;
+        IsCancellable = true;
         try
         {
             await RunWithProgressAsync("Duplicating", progress =>
@@ -367,11 +419,15 @@ public partial class MainWindowViewModel : ViewModelBase
         }
         catch (E4EException ex)
         {
-            StatusText = $"Duplicate failed: {ex.Message}";
+            StatusText = CancelRequested
+                ? "Duplicate cancelled. Files already copied are kept; duplicate again to resume."
+                : $"Duplicate failed: {ex.Message}";
         }
         finally
         {
             IsDuplicating = false;
+            IsCancellable = false;
+            CancelRequested = false;
         }
     }
 
@@ -460,6 +516,37 @@ public partial class MainWindowViewModel : ViewModelBase
     {
         SelectedMission = null;
         ActivateDatasetCommand.NotifyCanExecuteChanged();
+    }
+
+    /// <summary>The active mission of the active dataset, if any.</summary>
+    private MissionViewModel? ActiveMissionViewModel =>
+        Datasets.FirstOrDefault(d => d.IsActive)?.Missions.FirstOrDefault(m => m.IsActive);
+
+    private bool CanClearStaged() =>
+        !IsOperationRunning && ActiveMissionViewModel is { StagedFiles: > 0 };
+
+    /// <summary>
+    /// Unstage everything staged in the active mission.  A staged README stays staged; no file
+    /// is deleted.
+    /// </summary>
+    [RelayCommand(CanExecute = nameof(CanClearStaged))]
+    private void ClearStaged()
+    {
+        var mission = ActiveMissionViewModel;
+        if (mission is null)
+            return;
+        var count = mission.StagedFiles;
+        var name = mission.Name;
+        try
+        {
+            _dm.ClearStaged();
+            Refresh();
+            StatusText = $"Unstaged {count} file(s) from mission {name}.";
+        }
+        catch (E4EException ex)
+        {
+            StatusText = $"Clear staged failed: {ex.Message}";
+        }
     }
 
     private bool CanPrune() => !IsOperationRunning;

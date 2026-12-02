@@ -143,6 +143,12 @@ internal static class NativeMethods
         [MarshalAs(UnmanagedType.LPUTF8Str)] string rootsJson,
         ProgressCallback? callback);
 
+    [DllImport(LibName, EntryPoint = "e4e_cancel")]
+    internal static extern void e4e_cancel();
+
+    [DllImport(LibName, EntryPoint = "e4e_set_copy_jobs")]
+    internal static extern void e4e_set_copy_jobs(uint jobs);
+
     [DllImport(LibName, EntryPoint = "e4e_validate")]
     internal static extern int e4e_validate(IntPtr dm, out IntPtr @out);
 
@@ -157,6 +163,9 @@ internal static class NativeMethods
         IntPtr dm,
         [MarshalAs(UnmanagedType.LPUTF8Str)] string dataset,
         [MarshalAs(UnmanagedType.LPUTF8Str)] string mission);
+
+    [DllImport(LibName, EntryPoint = "e4e_reset")]
+    internal static extern int e4e_reset(IntPtr dm);
 
     [DllImport(LibName, EntryPoint = "e4e_prune")]
     internal static extern int e4e_prune(IntPtr dm, out IntPtr @out);

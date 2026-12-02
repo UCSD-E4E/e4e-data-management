@@ -37,6 +37,12 @@
                 <Button Content="Commit"
                         Command="{Binding CommitCommand}"
                         ToolTip.Tip="Copy all staged files (and a staged README) into the dataset and verify them"
+                        Margin="0,0,4,0" />
+
+                <Button Content="Clear Staged"
+                        Command="{Binding ClearStagedCommand}"
+                        ToolTip.ShowOnDisabled="True"
+                        ToolTip.Tip="Unstage every file staged in the active mission. A staged README stays staged; no files are deleted."
                         Margin="0,0,16,0" />
 
                 <Button Content="Refresh"
@@ -89,6 +95,19 @@
                             ToolTip.Tip="Backup copy to every destination; can be repeated and does not mark the dataset pushed" />
                 </StackPanel>
 
+                <!-- Copy parallelism for push and duplicate -->
+                <StackPanel Orientation="Horizontal" Margin="16,0,0,0"
+                            ToolTip.Tip="Files copied at once per destination by Push and Duplicate. 0 = one per CPU core (fast on SSDs). Use 1 or 2 for hard drives.">
+                    <TextBlock Text="Parallel copies:" VerticalAlignment="Center" Margin="0,0,4,0" />
+                    <NumericUpDown Value="{Binding CopyJobs}"
+                                   IsEnabled="{Binding IsIdle}"
+                                   Minimum="0"
+                                   Maximum="64"
+                                   Increment="1"
+                                   FormatString="0"
+                                   Width="110" />
+                </StackPanel>
+
             </WrapPanel>
         </Border>
 
@@ -97,15 +116,24 @@
                 IsVisible="{Binding IsOperationRunning}"
                 Background="{DynamicResource SystemControlBackgroundChromeLowBrush}"
                 Padding="8,4">
-            <StackPanel Spacing="2">
-                <TextBlock Text="{Binding ProgressText}"
-                           FontSize="11"
-                           Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
-                <ProgressBar Value="{Binding OperationProgress}"
-                             Minimum="0"
-                             Maximum="100"
-                             Height="6" />
-            </StackPanel>
+            <DockPanel>
+                <Button DockPanel.Dock="Right"
+                        Content="Cancel"
+                        Command="{Binding CancelCommand}"
+                        IsVisible="{Binding IsCancellable}"
+                        VerticalAlignment="Center"
+                        Margin="8,0,0,0"
+                        ToolTip.Tip="Stop the push or duplicate. Files already copied are kept, so running it again resumes." />
+                <StackPanel Spacing="2">
+                    <TextBlock Text="{Binding ProgressText}"
+                               FontSize="11"
+                               Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
+                    <ProgressBar Value="{Binding OperationProgress}"
+                                 Minimum="0"
+                                 Maximum="100"
+                                 Height="6" />
+                </StackPanel>
+            </DockPanel>
         </Border>
 
         <!-- ── Status bar (bottom) ───────────────────────────────────── -->

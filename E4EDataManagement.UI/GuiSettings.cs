@@ -15,6 +15,9 @@ public sealed class GuiSettings
     public string PushPath { get; set; } = string.Empty;
     public string DuplicatePaths { get; set; } = string.Empty;
 
+    /// <summary>Files copied at once per destination by push and duplicate; 0 = one per CPU core.</summary>
+    public int CopyJobs { get; set; }
+
     /// <summary>Folder the staging pickers open in: where data was last staged from.</summary>
     public string StagingSourcePath { get; set; } = string.Empty;
 
