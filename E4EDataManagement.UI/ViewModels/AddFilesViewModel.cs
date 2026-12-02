@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.IO;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 
@@ -32,7 +33,26 @@ public partial class AddFilesViewModel : ViewModelBase
         }
     }
 
-    public void AddFile(string path)
+    public void AddFile(string path) => AddEntry(path);
+
+    /// <summary>
+    /// Add a folder.  The core stages every file under it recursively and keeps
+    /// the folder itself: adding <c>/x/y</c> puts <c>y/</c> and everything under it
+    /// in the mission (or in <see cref="Destination"/>).
+    /// The entry is shown with a trailing separator so it reads as a folder.
+    /// </summary>
+    public void AddFolder(string path)
+    {
+        var trimmed = Path.TrimEndingDirectorySeparator(path);
+        // A drive or filesystem root ("/", "C:\") cannot be trimmed further.
+        if (trimmed.Length == 0)
+            trimmed = path;
+        AddEntry(trimmed.EndsWith(Path.DirectorySeparatorChar) || trimmed.EndsWith(Path.AltDirectorySeparatorChar)
+            ? trimmed
+            : trimmed + Path.DirectorySeparatorChar);
+    }
+
+    private void AddEntry(string path)
     {
         if (!Files.Contains(path))
         {

@@ -25,6 +25,10 @@ pub enum E4EError {
 
     #[error("Runtime error: {0}")]
     Runtime(String),
+
+    /// A copy was cancelled, or stopped because another file's copy failed.
+    #[error("Operation cancelled")]
+    Cancelled,
 }
 
 pub type Result<T> = std::result::Result<T, E4EError>;

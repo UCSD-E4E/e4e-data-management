@@ -2,6 +2,12 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              x:Class="E4EDataManagement.UI.App"
              RequestedThemeVariant="Default">
+    <Application.Resources>
+        <!-- The Fluent DataGrid reserves 32 px on the right of every column header for the
+             sort arrow, even when unsorted, which truncates short headers ("Stag").
+             The arrow is 12 px wide, so 16 px is enough. -->
+        <x:Double x:Key="DataGridSortIconMinWidth">16</x:Double>
+    </Application.Resources>
     <Application.Styles>
         <FluentTheme />
         <StyleInclude Source="avares://Avalonia.Controls.DataGrid/Themes/Fluent.xaml"/>

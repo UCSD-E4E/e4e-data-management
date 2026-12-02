@@ -14,6 +14,9 @@ public partial class MissionViewModel : ViewModelBase
     [ObservableProperty] private int _stagedFiles;
     [ObservableProperty] private int _committedFiles;
 
+    /// <summary>True when this is the active mission of the active dataset.</summary>
+    [ObservableProperty] private bool _isActive;
+
     public MissionViewModel(MissionInfo info)
     {
         _name           = info.Name;

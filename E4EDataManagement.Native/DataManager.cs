@@ -32,7 +32,7 @@ public sealed class DataManager : IDisposable
     {
         if (NativeMethods.e4e_default_config_dir(out IntPtr ptr) != 0)
             throw new E4EException($"Failed to get default config dir: {NativeMethods.LastError}");
-        var path = Marshal.PtrToStringAnsi(ptr) ?? string.Empty;
+        var path = Marshal.PtrToStringUTF8(ptr) ?? string.Empty;
         NativeMethods.e4e_string_free(ptr);
         return path;
     }
@@ -67,7 +67,7 @@ public sealed class DataManager : IDisposable
     /// </summary>
     private static string ReadAndFreeString(IntPtr ptr)
     {
-        var s = Marshal.PtrToStringAnsi(ptr) ?? string.Empty;
+        var s = Marshal.PtrToStringUTF8(ptr) ?? string.Empty;
         NativeMethods.e4e_string_free(ptr);
         return s;
     }
@@ -150,7 +150,7 @@ public sealed class DataManager : IDisposable
             if (mission != null)
             {
                 // Marshal the string manually so we can pass a nullable pointer.
-                var bytes = System.Text.Encoding.ASCII.GetBytes(mission + '\0');
+                var bytes = System.Text.Encoding.UTF8.GetBytes(mission + '\0');
                 gcHandle = GCHandle.Alloc(bytes, GCHandleType.Pinned);
                 missionPtr = gcHandle.Value.AddrOfPinnedObject();
             }
@@ -178,7 +178,7 @@ public sealed class DataManager : IDisposable
         {
             if (destination != null)
             {
-                var bytes = System.Text.Encoding.ASCII.GetBytes(destination + '\0');
+                var bytes = System.Text.Encoding.UTF8.GetBytes(destination + '\0');
                 gcHandle = GCHandle.Alloc(bytes, GCHandleType.Pinned);
                 destPtr = gcHandle.Value.AddrOfPinnedObject();
             }
@@ -198,11 +198,55 @@ public sealed class DataManager : IDisposable
         Check(NativeMethods.e4e_commit(_handle, readme ? 1 : 0));
     }
 
+    /// <summary>
+    /// Commits everything staged in the active dataset: every mission's staged files, then
+    /// dataset-level files such as the README.  Files stay staged if their commit fails, so
+    /// calling this again retries them.  The callback receives <c>(current, total)</c> staged
+    /// entries.
+    /// </summary>
+    public CommitSummary CommitAll(Action<ulong, ulong> onProgress)
+    {
+        ThrowIfDisposed();
+        ProgressCallback cb = (cur, tot) => onProgress(cur, tot);
+        var gcHandle = GCHandle.Alloc(cb);
+        try
+        {
+            Check(NativeMethods.e4e_commit_all_with_progress(_handle, out IntPtr ptr, cb));
+            return DeserializeOrThrow<CommitSummary>(ReadAndFreeString(ptr));
+        }
+        finally
+        {
+            gcHandle.Free();
+        }
+    }
+
     /// <summary>Pushes the active dataset to the given destination path.</summary>
     public void Push(string path)
     {
         ThrowIfDisposed();
         Check(NativeMethods.e4e_push(_handle, path));
+    }
+
+    /// <summary>
+    /// Copies the active dataset into <c>&lt;root&gt;/&lt;dataset name&gt;</c> under each of
+    /// <paramref name="roots"/>, verifying every file.  Unlike <see cref="Push(string)"/>, this
+    /// does not require the dataset to be complete and does not mark it pushed, so it can be
+    /// repeated.  The callback receives <c>(current, total)</c> across all destinations.
+    /// </summary>
+    public void Duplicate(IEnumerable<string> roots, Action<ulong, ulong> onProgress)
+    {
+        ThrowIfDisposed();
+        var rootsJson = JsonSerializer.Serialize(roots.ToList(), JsonOptions);
+        ProgressCallback cb = (cur, tot) => onProgress(cur, tot);
+        var gcHandle = GCHandle.Alloc(cb);
+        try
+        {
+            Check(NativeMethods.e4e_duplicate_with_progress(_handle, rootsJson, cb));
+        }
+        finally
+        {
+            gcHandle.Free();
+        }
     }
 
     /// <summary>
@@ -223,6 +267,19 @@ public sealed class DataManager : IDisposable
             gcHandle.Free();
         }
     }
+
+    /// <summary>
+    /// Cancels the push or duplicate in progress; safe to call from any thread while it runs.
+    /// Copies in progress stop within one chunk and files already copied stay, so a re-run
+    /// resumes.  The running call then throws with "Operation cancelled".
+    /// </summary>
+    public static void CancelCopy() => NativeMethods.e4e_cancel();
+
+    /// <summary>
+    /// Sets how many files push and duplicate copy at once per destination; 0 = one per CPU
+    /// core.  Hard drives do best with 1 or 2.
+    /// </summary>
+    public static void SetCopyJobs(int jobs) => NativeMethods.e4e_set_copy_jobs((uint)Math.Max(0, jobs));
 
     /// <summary>Validates the active dataset and returns a list of failure messages.</summary>
     public List<string> ValidateFailures()
@@ -259,6 +316,16 @@ public sealed class DataManager : IDisposable
     {
         ThrowIfDisposed();
         Check(NativeMethods.e4e_remove_mission(_handle, dataset, mission));
+    }
+
+    /// <summary>
+    /// Unstages every staged file of the active mission (the CLI's <c>reset</c>).  A staged
+    /// README stays staged and no file is deleted.  Does nothing when no mission is active.
+    /// </summary>
+    public void ClearStaged()
+    {
+        ThrowIfDisposed();
+        Check(NativeMethods.e4e_reset(_handle));
     }
 
     /// <summary>

@@ -1,7 +1,7 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use rayon::prelude::*;
 
@@ -351,6 +351,10 @@ pub fn remove_mission(state: &mut DatasetState, mission_name: &str) -> Result<()
 }
 
 /// Stage files for a mission (pre-compute hashes).
+///
+/// A file lands at `<mission>/<destination>/<file name>`.  A directory is staged
+/// recursively and keeps its own name: `/x/y` lands at
+/// `<mission>/<destination>/y/...` (a filesystem root's contents go straight in).
 pub fn stage_mission_files(
     state: &mut DatasetState,
     mission_name: &str,
@@ -382,6 +386,13 @@ pub fn stage_mission_files(
                 hash,
             });
         } else if origin.is_dir() {
+            // Keep the folder itself: staging /x/y lands in <dst>/y/...  A
+            // filesystem or drive root has no name, so its contents go
+            // straight into <dst>.
+            let dir_dst = match origin.file_name() {
+                Some(name) => dst.join(name),
+                None => dst.clone(),
+            };
             for entry in walkdir::WalkDir::new(&origin)
                 .into_iter()
                 .filter_map(|e| e.ok())
@@ -389,7 +400,7 @@ pub fn stage_mission_files(
             {
                 let file = entry.path();
                 let rel = file.strip_prefix(&origin).unwrap();
-                let target = dst.join(rel);
+                let target = dir_dst.join(rel);
                 let hash = manifest::compute_file_hash(file)?;
                 new_staged.push(StagedFileRecord {
                     origin_path: file.to_string_lossy().into_owned(),
@@ -424,6 +435,22 @@ pub fn commit_mission_files(
     state: &mut DatasetState,
     mission_name: &str,
 ) -> Result<Vec<PathBuf>> {
+    commit_mission_files_with_progress(state, mission_name, |_, _| {})
+}
+
+/// Commit staged mission files, calling `progress(current, total)` after each file
+/// is copied and verified.
+///
+/// If a copy fails, the mission's staged list is left unchanged, so committing again
+/// retries every staged file (already-copied files are simply overwritten).
+pub fn commit_mission_files_with_progress<F>(
+    state: &mut DatasetState,
+    mission_name: &str,
+    progress: F,
+) -> Result<Vec<PathBuf>>
+where
+    F: Fn(u64, u64),
+{
     let mission_idx = state
         .missions
         .iter()
@@ -435,13 +462,21 @@ pub fn commit_mission_files(
 
     let mut committed: Vec<PathBuf> = Vec::new();
     let mut committed_with_hashes: Vec<(PathBuf, String)> = Vec::new();
-    for sf in &staged {
+    let total = staged.len() as u64;
+    for (i, sf) in staged.iter().enumerate() {
         let src = PathBuf::from(&sf.origin_path);
         let dst = PathBuf::from(&sf.target_path);
         if let Some(parent) = dst.parent() {
             fs::create_dir_all(parent)?;
         }
-        fs::copy(&src, &dst)?;
+        fs::copy(&src, &dst).map_err(|e| {
+            E4EError::Runtime(format!(
+                "Cannot copy '{}' to '{}': {}",
+                src.display(),
+                dst.display(),
+                e
+            ))
+        })?;
         // Verify the copy is intact by recomputing the hash of the destination.
         let actual_hash = manifest::compute_file_hash(&dst)?;
         if actual_hash != sf.hash {
@@ -452,6 +487,7 @@ pub fn commit_mission_files(
         }
         committed.push(dst.clone());
         committed_with_hashes.push((dst, sf.hash.clone()));
+        progress(i as u64 + 1, total);
     }
 
     // Update mission manifest using pre-computed hashes (no re-read of file contents)
@@ -582,6 +618,50 @@ pub fn commit_dataset_files(state: &mut DatasetState) -> Result<Vec<PathBuf>> {
     Ok(committed)
 }
 
+/// Number of files committed by [`commit_all_staged_with_progress`].
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct CommitSummary {
+    pub mission_files: usize,
+    pub dataset_files: usize,
+}
+
+/// Commit everything staged in the dataset: every mission with staged files, then the
+/// dataset-level staged files (README).  Progress counts staged entries across all of
+/// them as one `(current, total)` sequence.  A failure stops at that mission, leaving
+/// it and anything after it staged so committing again retries them.
+pub fn commit_all_staged_with_progress<F>(
+    state: &mut DatasetState,
+    progress: F,
+) -> Result<CommitSummary>
+where
+    F: Fn(u64, u64),
+{
+    let missions: Vec<(String, u64)> = state
+        .missions
+        .iter()
+        .filter(|m| !m.staged_files.is_empty())
+        .map(|m| (m.record.name.clone(), m.staged_files.len() as u64))
+        .collect();
+    let dataset_staged = state.staged_files.len() as u64;
+    let total = missions.iter().map(|(_, n)| n).sum::<u64>() + dataset_staged;
+
+    let mut summary = CommitSummary::default();
+    let mut offset = 0u64;
+    for (name, count) in &missions {
+        let committed = commit_mission_files_with_progress(state, name, |current, _| {
+            progress(offset + current, total)
+        })
+        .map_err(|e| E4EError::Runtime(format!("Mission '{}': {}", name, error_text(e))))?;
+        summary.mission_files += committed.len();
+        offset += count;
+    }
+    if dataset_staged > 0 {
+        summary.dataset_files = commit_dataset_files(state)?.len();
+        progress(total, total);
+    }
+    Ok(summary)
+}
+
 /// Validate the dataset against its manifest (hash check).
 pub fn validate_dataset(root: &Path) -> Result<bool> {
     Ok(validate_dataset_failures(root)?.is_empty())
@@ -660,6 +740,11 @@ pub fn check_complete(state: &DatasetState) -> Result<()> {
 /// `source_manifest` with an identical SHA-256 hash.  Returns `Ok(())` when it is
 /// safe to push (destination absent, empty, or a compatible partial copy).  Returns
 /// an error describing the first conflict found.
+///
+/// Mission `manifest.json` files are e4edm bookkeeping, not data: committing more files
+/// into a mission rewrites its manifest, so an earlier copy legitimately holds an older
+/// version.  They must still exist in the source, but their hash is not compared; the
+/// copy overwrites them with the current version.
 pub fn check_destination_is_subset(
     source_manifest: &manifest::ManifestData,
     dest: &Path,
@@ -671,6 +756,7 @@ pub fn check_destination_is_subset(
     for (rel_path, dest_entry) in &dest_manifest {
         match source_manifest.get(rel_path) {
             Some(src_entry) if src_entry.sha256sum == dest_entry.sha256sum => {}
+            Some(_) if is_manifest_path(rel_path) => {}
             Some(_) => {
                 return Err(E4EError::Runtime(format!(
                     "File '{}' at destination has a different hash from the source dataset",
@@ -686,6 +772,11 @@ pub fn check_destination_is_subset(
         }
     }
     Ok(())
+}
+
+/// True if `rel_path` (a manifest key, '/'-separated) names an e4edm manifest file.
+fn is_manifest_path(rel_path: &str) -> bool {
+    rel_path.rsplit('/').next() == Some(MANIFEST_NAME)
 }
 
 /// Return all data files in a dataset root (excluding manifest.json and .e4edm.db).
@@ -706,6 +797,22 @@ pub fn get_dataset_files(root: &Path) -> Vec<PathBuf> {
     files
 }
 
+/// How a duplicate or push copies files.
+#[derive(Clone, Copy, Default)]
+pub struct CopyControl<'a> {
+    /// Files copied at once per destination; 0 means one per CPU core.  Hard drives are much
+    /// faster with 1 or 2: parallel writers make them seek.
+    pub jobs: usize,
+    /// Set to cancel: copies in progress stop within one chunk and nothing further starts.
+    pub cancel: Option<&'a AtomicBool>,
+}
+
+impl CopyControl<'_> {
+    fn cancelled(&self) -> bool {
+        self.cancel.is_some_and(|c| c.load(Ordering::Relaxed))
+    }
+}
+
 /// Duplicate the dataset to each destination, calling `progress(current, total)` as
 /// files are copied and then verified.  Progress runs 1..N during the copy phase and
 /// N+1..2N during the destination validation phase.
@@ -717,6 +824,32 @@ pub fn duplicate_dataset_with_progress<F>(
 where
     F: Fn(u64, u64) + Send + Sync,
 {
+    duplicate_dataset_with_control(state, destinations, CopyControl::default(), progress)
+}
+
+/// [`duplicate_dataset_with_progress`] with a parallelism limit and a cancel flag.  The first
+/// failure (or a cancel) stops every copy in progress within one chunk; their temp files are
+/// removed, and files already copied stay, so a re-run resumes.
+pub fn duplicate_dataset_with_control<F>(
+    state: &DatasetState,
+    destinations: &[PathBuf],
+    control: CopyControl<'_>,
+    progress: F,
+) -> Result<()>
+where
+    F: Fn(u64, u64) + Send + Sync,
+{
+    let pool = if control.jobs > 0 {
+        Some(
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(control.jobs)
+                .build()
+                .map_err(|e| E4EError::Runtime(format!("Cannot start copy threads: {}", e)))?,
+        )
+    } else {
+        None
+    };
+
     let manifest_path = state.root.join(MANIFEST_NAME);
     let manifest_data = manifest::read_manifest(&manifest_path)?;
     let file_count = manifest_data.len() as u64;
@@ -733,12 +866,19 @@ where
         // Phase 1: copy files in parallel, verifying hash during the write.
         // Each file is hashed as it is streamed to the destination, so no
         // separate re-read of the destination is needed for copied files.
+        if control.cancelled() {
+            return Err(E4EError::Cancelled);
+        }
+
         let counter = AtomicU64::new(0);
         let first_error: std::sync::Mutex<Option<E4EError>> = std::sync::Mutex::new(None);
+        // Set on the first failure so copies already running give up too.
+        let failed = AtomicBool::new(false);
+        let should_stop = || failed.load(Ordering::Relaxed) || control.cancelled();
 
-        entries.par_iter().for_each(|(rel_path, entry)| {
-            // Stop early if a previous iteration already failed.
-            if first_error.lock().unwrap().is_some() {
+        let copy_one = |(rel_path, entry): &(&String, &manifest::ManifestEntry)| {
+            // Stop early if a previous iteration already failed or the copy was cancelled.
+            if should_stop() {
                 return;
             }
 
@@ -774,24 +914,38 @@ where
                         )));
                     }
                     // Copy and verify the hash inline — no second read needed.
-                    manifest::copy_and_verify(&src, &dst, &entry.sha256sum)?;
+                    manifest::copy_and_verify_until(&src, &dst, &entry.sha256sum, &should_stop)?;
                 }
                 Ok(())
             })();
 
             if let Err(e) = result {
+                failed.store(true, Ordering::Relaxed);
                 let mut guard = first_error.lock().unwrap();
-                if guard.is_none() {
+                // Keep the real cause: copies stopped because of it report Cancelled.
+                let replace = match (&*guard, &e) {
+                    (None, _) => true,
+                    (Some(E4EError::Cancelled), other) => !matches!(other, E4EError::Cancelled),
+                    _ => false,
+                };
+                if replace {
                     *guard = Some(e);
                 }
             }
 
             let i = counter.fetch_add(1, Ordering::Relaxed);
             progress(i + 1, total);
-        });
+        };
+        match &pool {
+            Some(pool) => pool.install(|| entries.par_iter().for_each(copy_one)),
+            None => entries.par_iter().for_each(copy_one),
+        }
 
         if let Some(e) = first_error.into_inner().unwrap() {
             return Err(e);
+        }
+        if control.cancelled() {
+            return Err(E4EError::Cancelled);
         }
 
         // Phase 2: check for unlisted files at the destination.
@@ -832,6 +986,134 @@ where
         manifest::write_manifest(&dest.join(MANIFEST_NAME), &manifest_data)?;
     }
     Ok(())
+}
+
+/// Duplicate the dataset into `<root>/<dataset folder name>` under each of `roots`.
+///
+/// This is the backup copy used between pushes (for example, daily copies to
+/// field drives).  It uses the same `<root>/<dataset name>` layout as push, but
+/// does not require the dataset to be complete and does not mark it pushed.
+///
+/// Every destination is checked before anything is copied: it must not be (or
+/// contain, or sit inside) the source dataset, and if it already exists it must be
+/// an earlier copy of this dataset (its manifest is a subset of the source) or an
+/// empty directory.  Progress is reported as one `(current, total)` sequence across
+/// all destinations.  Returns the dataset directories written.
+#[cfg(test)]
+pub fn duplicate_dataset_into_roots_with_progress<F>(
+    state: &DatasetState,
+    roots: &[PathBuf],
+    progress: F,
+) -> Result<Vec<PathBuf>>
+where
+    F: Fn(u64, u64) + Send + Sync,
+{
+    duplicate_dataset_into_roots_with_control(state, roots, CopyControl::default(), progress)
+}
+
+/// [`duplicate_dataset_into_roots_with_progress`] with a parallelism limit and a cancel flag
+/// (see [`CopyControl`]).  A cancel returns [`E4EError::Cancelled`].
+pub fn duplicate_dataset_into_roots_with_control<F>(
+    state: &DatasetState,
+    roots: &[PathBuf],
+    control: CopyControl<'_>,
+    progress: F,
+) -> Result<Vec<PathBuf>>
+where
+    F: Fn(u64, u64) + Send + Sync,
+{
+    if roots.is_empty() {
+        return Err(E4EError::Runtime("No duplicate destinations given".to_string()));
+    }
+
+    let ds_name = state
+        .root
+        .file_name()
+        .ok_or_else(|| E4EError::Runtime("Dataset root has no folder name".to_string()))?;
+    let source_manifest = manifest::read_manifest(&state.root.join(MANIFEST_NAME))?;
+    let source_canon = fs::canonicalize(&state.root)?;
+
+    // Resolve and check every destination before copying anything.
+    let mut destinations: Vec<PathBuf> = Vec::new();
+    for root in roots {
+        let dest = root.join(ds_name);
+        let dest_canon = canonicalize_lenient(&dest);
+        if dest_canon.starts_with(&source_canon) || source_canon.starts_with(&dest_canon) {
+            return Err(E4EError::Runtime(format!(
+                "Destination '{}' overlaps the dataset itself",
+                dest.display()
+            )));
+        }
+        if destinations.iter().any(|d| canonicalize_lenient(d) == dest_canon) {
+            continue; // same destination listed twice
+        }
+        if dest.exists() {
+            if !dest.is_dir() {
+                return Err(E4EError::Runtime(format!(
+                    "Destination '{}' exists and is not a directory",
+                    dest.display()
+                )));
+            }
+            if dest.join(MANIFEST_NAME).exists() {
+                check_destination_is_subset(&source_manifest, &dest).map_err(|e| {
+                    E4EError::Runtime(format!("Destination '{}': {}", dest.display(), error_text(e)))
+                })?;
+            } else if fs::read_dir(&dest)?.next().is_some() {
+                return Err(E4EError::Runtime(format!(
+                    "Destination '{}' already exists, is not empty, and is not a copy of this dataset",
+                    dest.display()
+                )));
+            }
+        }
+        destinations.push(dest);
+    }
+
+    // Each destination reports progress over 2 * file_count steps (copy + verify).
+    let per_dest = (source_manifest.len() as u64 * 2).max(1);
+    let total = per_dest * destinations.len() as u64;
+    for (i, dest) in destinations.iter().enumerate() {
+        let offset = per_dest * i as u64;
+        duplicate_dataset_with_control(state, std::slice::from_ref(dest), control, |current, _| {
+            progress(offset + current.min(per_dest), total)
+        })
+        .map_err(|e| match e {
+            E4EError::Cancelled => E4EError::Cancelled,
+            e => E4EError::Runtime(format!(
+                "Duplicate to '{}' failed: {}",
+                dest.display(),
+                error_text(e)
+            )),
+        })?;
+    }
+    progress(total, total);
+    Ok(destinations)
+}
+
+/// The message of a runtime error without its "Runtime error:" prefix, for wrapping.
+fn error_text(e: E4EError) -> String {
+    match e {
+        E4EError::Runtime(msg) => msg,
+        other => other.to_string(),
+    }
+}
+
+/// Canonicalize `path`, or, if it does not exist yet, its nearest existing ancestor
+/// with the remaining components appended.
+fn canonicalize_lenient(path: &Path) -> PathBuf {
+    let mut existing = path;
+    let mut rest: Vec<&std::ffi::OsStr> = Vec::new();
+    loop {
+        if let Ok(canon) = fs::canonicalize(existing) {
+            return rest.iter().rev().fold(canon, |acc, c| acc.join(c));
+        }
+        match (existing.parent(), existing.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name);
+                existing = parent;
+            }
+            _ => return path.to_path_buf(),
+        }
+    }
 }
 
 /// Duplicate the dataset to each destination.
@@ -877,6 +1159,11 @@ pub fn create_zip(state: &DatasetState, zip_path: &Path) -> Result<()> {
 
 /// Parse the date part from an ISO 8601 datetime string.
 /// Returns a "YYYY-MM-DD" string (date portion only).
+///
+/// The date is taken as written, in the timestamp's own offset, with no conversion: day 0 (a
+/// naive date) is read in that same offset, so the expedition day is the mission's local
+/// calendar day.  This holds across a daylight-saving change or a timezone boundary, as long as
+/// the timestamp carries the local offset; a UTC ("Z") timestamp yields the UTC day.
 pub fn parse_date_from_iso(iso: &str) -> Result<String> {
     // ISO strings may be "2023-03-02T19:38:00-08:00" or just "2023-03-02"
     let date_part = iso.split('T').next().unwrap_or(iso);
@@ -1036,6 +1323,28 @@ mod tests {
     }
 
     #[test]
+    fn add_mission_uses_local_date_of_timestamp_offset() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path().join("ds");
+        let mut state = create_dataset(&root, "2026-12-04").unwrap();
+        // 21:30 in Venezuela (UTC-4) is already 2026-12-06 in UTC; still ED-01 locally.
+        let record = add_mission(&mut state, &meta("2026-12-05T21:30:00-04:00", "Evening")).unwrap();
+        assert_eq!(record.name, "ED-01 Evening");
+    }
+
+    #[test]
+    fn add_mission_across_daylight_saving_change_counts_local_days() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path().join("ds");
+        // Day 0 in PST (-08:00); US DST starts 2026-03-08, after which offsets are -07:00.
+        let mut state = create_dataset(&root, "2026-03-07").unwrap();
+        let late = add_mission(&mut state, &meta("2026-03-08T23:30:00-07:00", "Late")).unwrap();
+        assert_eq!(late.name, "ED-01 Late");
+        let early = add_mission(&mut state, &meta("2026-03-09T00:30:00-07:00", "Early")).unwrap();
+        assert_eq!(early.name, "ED-02 Early");
+    }
+
+    #[test]
     fn add_mission_updates_last_country_region_site() {
         let tmp = tempdir().unwrap();
         let root = tmp.path().join("ds");
@@ -1094,6 +1403,47 @@ mod tests {
         commit_mission_files(&mut state, "ED-00 M1").unwrap();
 
         assert!(root.join("ED-00").join("M1").join("subdir").join("data.bin").exists());
+    }
+
+    #[test]
+    fn stage_directory_keeps_folder_name() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path().join("ds");
+        let mut state = create_dataset(&root, "2023-03-02").unwrap();
+        add_mission(&mut state, &meta("2023-03-02T10:00:00+00:00", "M1")).unwrap();
+
+        let job = tmp.path().join("src").join("Job 1");
+        fs::create_dir_all(job.join("Setup 1")).unwrap();
+        fs::write(job.join("job.json"), b"job").unwrap();
+        fs::write(job.join("Setup 1").join("scan.bin"), b"scan").unwrap();
+
+        // With and without a trailing separator.
+        let with_sep = PathBuf::from(format!("{}{}", job.display(), std::path::MAIN_SEPARATOR));
+        stage_mission_files(&mut state, "ED-00 M1", &[with_sep], None).unwrap();
+        stage_mission_files(&mut state, "ED-00 M1", &[job], None).unwrap();
+        assert_eq!(state.missions[0].staged_files.len(), 2);
+        commit_mission_files(&mut state, "ED-00 M1").unwrap();
+
+        let m = root.join("ED-00").join("M1");
+        assert!(m.join("Job 1").join("job.json").exists());
+        assert!(m.join("Job 1").join("Setup 1").join("scan.bin").exists());
+        assert!(!m.join("job.json").exists());
+    }
+
+    #[test]
+    fn stage_directory_with_destination_nests_folder_under_it() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path().join("ds");
+        let mut state = create_dataset(&root, "2023-03-02").unwrap();
+        add_mission(&mut state, &meta("2023-03-02T10:00:00+00:00", "M1")).unwrap();
+
+        let card = tmp.path().join("card");
+        fs::create_dir_all(&card).unwrap();
+        fs::write(card.join("a.bin"), b"a").unwrap();
+        stage_mission_files(&mut state, "ED-00 M1", &[card], Some(Path::new("raw"))).unwrap();
+        commit_mission_files(&mut state, "ED-00 M1").unwrap();
+
+        assert!(root.join("ED-00").join("M1").join("raw").join("card").join("a.bin").exists());
     }
 
     #[test]
@@ -1469,6 +1819,309 @@ mod tests {
         assert!(err.to_string().contains("Mission not found"));
     }
 
+    // ── commit_all_staged_with_progress ──────────────────────────
+
+    #[test]
+    fn commit_all_commits_every_mission_and_readme() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path().join("ds");
+        let mut state = create_dataset(&root, "2023-03-02").unwrap();
+        add_mission(&mut state, &meta("2023-03-02T10:00:00+00:00", "M1")).unwrap();
+        add_mission(&mut state, &meta("2023-03-02T11:00:00+00:00", "M2")).unwrap();
+        let a = tmp.path().join("a.bin");
+        let b = tmp.path().join("b.bin");
+        let c = tmp.path().join("c.bin");
+        let readme = tmp.path().join("README.md");
+        fs::write(&a, b"a").unwrap();
+        fs::write(&b, b"b").unwrap();
+        fs::write(&c, b"c").unwrap();
+        fs::write(&readme, b"# readme").unwrap();
+        stage_mission_files(&mut state, "ED-00 M1", &[a, b], None).unwrap();
+        stage_mission_files(&mut state, "ED-00 M2", &[c], None).unwrap();
+        stage_dataset_files(&mut state, &[readme]).unwrap();
+
+        let seen = std::sync::Mutex::new(Vec::new());
+        let summary =
+            commit_all_staged_with_progress(&mut state, |c, t| seen.lock().unwrap().push((c, t)))
+                .unwrap();
+
+        assert_eq!(summary, CommitSummary { mission_files: 3, dataset_files: 1 });
+        assert!(state.missions.iter().all(|m| m.staged_files.is_empty()));
+        assert!(state.staged_files.is_empty());
+        assert!(root.join("ED-00").join("M2").join("c.bin").exists());
+        assert!(root.join("README.md").exists());
+        check_complete(&state).unwrap();
+        validate_dataset(&root).unwrap();
+        assert!(validate_dataset_failures(&root).unwrap().is_empty());
+
+        let seen = seen.into_inner().unwrap();
+        assert_eq!(seen.last(), Some(&(4, 4)));
+        assert!(seen.windows(2).all(|w| w[0].0 <= w[1].0));
+
+        // Persisted: a reload sees nothing staged.
+        let reloaded = load_dataset_state(&root).unwrap();
+        assert!(reloaded.missions.iter().all(|m| m.staged_files.is_empty()));
+        assert!(reloaded.staged_files.is_empty());
+    }
+
+    #[test]
+    fn commit_all_with_nothing_staged_is_a_no_op() {
+        let tmp = tempdir().unwrap();
+        let mut state = make_committed_dataset(&tmp, "ds");
+        let summary = commit_all_staged_with_progress(&mut state, |_, _| {}).unwrap();
+        assert_eq!(summary, CommitSummary::default());
+    }
+
+    #[test]
+    fn commit_all_failure_keeps_files_staged_and_retry_succeeds() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path().join("ds");
+        let mut state = create_dataset(&root, "2023-03-02").unwrap();
+        add_mission(&mut state, &meta("2023-03-02T10:00:00+00:00", "M1")).unwrap();
+        let a = tmp.path().join("a.bin");
+        let b = tmp.path().join("b.bin");
+        fs::write(&a, b"a").unwrap();
+        fs::write(&b, b"b").unwrap();
+        stage_mission_files(&mut state, "ED-00 M1", &[a.clone(), b.clone()], None).unwrap();
+
+        // The second source disappears (e.g. card pulled) before commit.
+        fs::rename(&b, tmp.path().join("b.moved")).unwrap();
+        let err = commit_all_staged_with_progress(&mut state, |_, _| {}).unwrap_err();
+        assert!(err.to_string().contains("ED-00 M1"), "{}", err);
+        assert!(err.to_string().contains("b.bin"), "{}", err);
+        assert_eq!(state.missions[0].staged_files.len(), 2);
+        assert_eq!(load_dataset_state(&root).unwrap().missions[0].staged_files.len(), 2);
+
+        // Card back in: retry commits everything.
+        fs::rename(tmp.path().join("b.moved"), &b).unwrap();
+        let summary = commit_all_staged_with_progress(&mut state, |_, _| {}).unwrap();
+        assert_eq!(summary.mission_files, 2);
+        assert!(state.missions[0].staged_files.is_empty());
+        assert!(validate_dataset_failures(&root).unwrap().is_empty());
+    }
+
+    #[test]
+    fn commit_all_rejects_a_changed_source() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path().join("ds");
+        let mut state = create_dataset(&root, "2023-03-02").unwrap();
+        add_mission(&mut state, &meta("2023-03-02T10:00:00+00:00", "M1")).unwrap();
+        let a = tmp.path().join("a.bin");
+        fs::write(&a, b"original").unwrap();
+        stage_mission_files(&mut state, "ED-00 M1", std::slice::from_ref(&a), None).unwrap();
+        fs::write(&a, b"modified after staging").unwrap();
+
+        let err = commit_all_staged_with_progress(&mut state, |_, _| {}).unwrap_err();
+        assert!(err.to_string().contains("Hash mismatch"), "{}", err);
+        assert_eq!(state.missions[0].staged_files.len(), 1);
+    }
+
+    // ── duplicate_dataset_into_roots_with_progress ───────────────
+
+    #[test]
+    fn duplicate_into_roots_writes_dataset_folder_under_each_root() {
+        let tmp = tempdir().unwrap();
+        let state = make_committed_dataset(&tmp, "ds");
+        let root_a = tmp.path().join("ssd_a");
+        let root_b = tmp.path().join("ssd_b");
+
+        let written = duplicate_dataset_into_roots_with_progress(
+            &state,
+            &[root_a.clone(), root_b.clone()],
+            |_, _| {},
+        )
+        .unwrap();
+
+        assert_eq!(written, vec![root_a.join("ds"), root_b.join("ds")]);
+        for root in [&root_a, &root_b] {
+            assert!(root.join("ds").join("manifest.json").exists());
+            assert_eq!(
+                fs::read(root.join("ds").join("ED-00").join("M1").join("data.bin")).unwrap(),
+                b"payload"
+            );
+            // Nothing loose at the drive root.
+            assert!(!root.join("manifest.json").exists());
+        }
+    }
+
+    #[test]
+    fn duplicate_with_one_job_copies_everything() {
+        let tmp = tempdir().unwrap();
+        let state = make_committed_dataset(&tmp, "ds");
+        let root = tmp.path().join("hdd");
+        let control = CopyControl { jobs: 1, cancel: None };
+        duplicate_dataset_into_roots_with_control(&state, std::slice::from_ref(&root), control, |_, _| {})
+            .unwrap();
+        assert_eq!(
+            fs::read(root.join("ds").join("ED-00").join("M1").join("data.bin")).unwrap(),
+            b"payload"
+        );
+        assert!(root.join("ds").join("manifest.json").exists());
+    }
+
+    #[test]
+    fn duplicate_cancelled_copies_nothing_and_writes_no_manifest() {
+        let tmp = tempdir().unwrap();
+        let state = make_committed_dataset(&tmp, "ds");
+        let root = tmp.path().join("ssd");
+        let cancel = AtomicBool::new(true);
+        let control = CopyControl { jobs: 0, cancel: Some(&cancel) };
+        let err = duplicate_dataset_into_roots_with_control(
+            &state,
+            std::slice::from_ref(&root),
+            control,
+            |_, _| {},
+        )
+        .unwrap_err();
+        assert!(matches!(err, E4EError::Cancelled), "{err}");
+        assert!(!root.join("ds").join("manifest.json").exists());
+        assert!(!root.join("ds").join("ED-00").join("M1").join("data.bin").exists());
+    }
+
+    #[test]
+    fn duplicate_into_roots_does_not_mark_pushed_or_require_readme() {
+        let tmp = tempdir().unwrap();
+        let state = make_committed_dataset(&tmp, "ds");
+        // No README committed, so push's completeness check would fail.
+        assert!(check_complete(&state).is_err());
+
+        duplicate_dataset_into_roots_with_progress(&state, &[tmp.path().join("ssd")], |_, _| {})
+            .unwrap();
+
+        let reloaded = load_dataset_state(&state.root).unwrap();
+        assert!(!reloaded.pushed);
+    }
+
+    #[test]
+    fn duplicate_into_roots_is_repeatable_and_picks_up_new_files() {
+        let tmp = tempdir().unwrap();
+        let mut state = make_committed_dataset(&tmp, "ds");
+        let root = tmp.path().join("ssd");
+        duplicate_dataset_into_roots_with_progress(&state, std::slice::from_ref(&root), |_, _| {}).unwrap();
+
+        add_mission(&mut state, &meta("2023-03-03T10:00:00+00:00", "M2")).unwrap();
+        let src = tmp.path().join("more.bin");
+        fs::write(&src, b"day two").unwrap();
+        stage_mission_files(&mut state, "ED-01 M2", &[src], None).unwrap();
+        commit_mission_files(&mut state, "ED-01 M2").unwrap();
+
+        duplicate_dataset_into_roots_with_progress(&state, std::slice::from_ref(&root), |_, _| {}).unwrap();
+        assert_eq!(
+            fs::read(root.join("ds").join("ED-01").join("M2").join("more.bin")).unwrap(),
+            b"day two"
+        );
+    }
+
+    #[test]
+    fn duplicate_into_roots_after_more_commits_to_the_same_mission() {
+        // Field routine: commit, duplicate, commit more into the same mission, duplicate.
+        // The second commit rewrites the mission's manifest.json, so its hash in the
+        // source no longer matches the copy on the drive.
+        let tmp = tempdir().unwrap();
+        let mut state = make_committed_dataset(&tmp, "ds");
+        let root = tmp.path().join("ssd");
+        duplicate_dataset_into_roots_with_progress(&state, std::slice::from_ref(&root), |_, _| {})
+            .unwrap();
+
+        let src = tmp.path().join("second.bin");
+        fs::write(&src, b"second pass").unwrap();
+        stage_mission_files(&mut state, "ED-00 M1", &[src], None).unwrap();
+        commit_mission_files(&mut state, "ED-00 M1").unwrap();
+
+        duplicate_dataset_into_roots_with_progress(&state, std::slice::from_ref(&root), |_, _| {})
+            .unwrap();
+        let copy = root.join("ds");
+        assert_eq!(fs::read(copy.join("ED-00").join("M1").join("second.bin")).unwrap(), b"second pass");
+        // The copy's manifests match the source's current ones (the dataset manifest is
+        // regenerated, so compare contents rather than bytes).
+        for rel in ["manifest.json", "ED-00/M1/manifest.json"] {
+            assert_eq!(
+                manifest::read_manifest(&copy.join(rel)).unwrap(),
+                manifest::read_manifest(&state.root.join(rel)).unwrap(),
+                "{}",
+                rel
+            );
+        }
+        assert!(validate_dataset_failures(&copy).unwrap().is_empty());
+    }
+
+    #[test]
+    fn duplicate_into_roots_rejects_foreign_destination_before_copying() {
+        let tmp = tempdir().unwrap();
+        let state = make_committed_dataset(&tmp, "ds");
+        let good = tmp.path().join("ssd_a");
+        let bad = tmp.path().join("ssd_b");
+        fs::create_dir_all(bad.join("ds")).unwrap();
+        fs::write(bad.join("ds").join("someone_elses.txt"), b"x").unwrap();
+
+        let err = duplicate_dataset_into_roots_with_progress(
+            &state,
+            &[good.clone(), bad],
+            |_, _| {},
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("not a copy of this dataset"));
+        // The good destination was not touched either.
+        assert!(!good.join("ds").exists());
+    }
+
+    #[test]
+    fn duplicate_into_roots_rejects_conflicting_copy() {
+        let tmp = tempdir().unwrap();
+        let state = make_committed_dataset(&tmp, "ds");
+        let root = tmp.path().join("ssd");
+        duplicate_dataset_into_roots_with_progress(&state, std::slice::from_ref(&root), |_, _| {}).unwrap();
+
+        let dest_manifest_path = root.join("ds").join("manifest.json");
+        let mut dest_manifest = manifest::read_manifest(&dest_manifest_path).unwrap();
+        dest_manifest.get_mut("ED-00/M1/data.bin").unwrap().sha256sum = "deadbeef".to_string();
+        manifest::write_manifest(&dest_manifest_path, &dest_manifest).unwrap();
+
+        let err = duplicate_dataset_into_roots_with_progress(&state, &[root], |_, _| {})
+            .unwrap_err();
+        assert!(err.to_string().contains("different hash"));
+    }
+
+    #[test]
+    fn duplicate_into_roots_rejects_the_dataset_parent() {
+        let tmp = tempdir().unwrap();
+        let state = make_committed_dataset(&tmp, "ds");
+        // <parent>/ds is the source dataset itself.
+        let err = duplicate_dataset_into_roots_with_progress(
+            &state,
+            &[tmp.path().to_path_buf()],
+            |_, _| {},
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("overlaps the dataset"));
+    }
+
+    #[test]
+    fn duplicate_into_roots_rejects_empty_list() {
+        let tmp = tempdir().unwrap();
+        let state = make_committed_dataset(&tmp, "ds");
+        assert!(duplicate_dataset_into_roots_with_progress(&state, &[], |_, _| {}).is_err());
+    }
+
+    #[test]
+    fn duplicate_into_roots_progress_is_monotonic_and_completes() {
+        let tmp = tempdir().unwrap();
+        let state = make_committed_dataset(&tmp, "ds");
+        let seen = std::sync::Mutex::new(Vec::new());
+        duplicate_dataset_into_roots_with_progress(
+            &state,
+            &[tmp.path().join("a"), tmp.path().join("b")],
+            |c, t| seen.lock().unwrap().push((c, t)),
+        )
+        .unwrap();
+        let seen = seen.into_inner().unwrap();
+        let (last_c, last_t) = *seen.last().unwrap();
+        assert_eq!(last_c, last_t);
+        assert!(seen.iter().all(|(c, t)| c <= t && *t == last_t));
+        // Second destination's progress starts after the first one's.
+        assert!(seen.iter().any(|(c, _)| *c > last_t / 2));
+    }
+
     // ── check_destination_is_subset ──────────────────────────────
 
     fn make_committed_dataset(tmp: &tempfile::TempDir, name: &str) -> DatasetState {
@@ -1537,6 +2190,44 @@ mod tests {
     }
 
     #[test]
+    fn subset_check_allows_an_older_mission_manifest() {
+        let tmp = tempdir().unwrap();
+        let state = make_committed_dataset(&tmp, "ds");
+        let src_manifest =
+            manifest::read_manifest(&state.root.join("manifest.json")).unwrap();
+        let dest = tmp.path().join("dest");
+        duplicate_dataset(&state, &[dest.clone()]).unwrap();
+
+        let dest_manifest_path = dest.join("manifest.json");
+        let mut dest_manifest = manifest::read_manifest(&dest_manifest_path).unwrap();
+        dest_manifest.get_mut("ED-00/M1/manifest.json").unwrap().sha256sum = "older".to_string();
+        manifest::write_manifest(&dest_manifest_path, &dest_manifest).unwrap();
+
+        check_destination_is_subset(&src_manifest, &dest).unwrap();
+    }
+
+    #[test]
+    fn subset_check_still_rejects_a_manifest_missing_from_source() {
+        let tmp = tempdir().unwrap();
+        let state = make_committed_dataset(&tmp, "ds");
+        let src_manifest =
+            manifest::read_manifest(&state.root.join("manifest.json")).unwrap();
+        let dest = tmp.path().join("dest");
+        duplicate_dataset(&state, &[dest.clone()]).unwrap();
+
+        let dest_manifest_path = dest.join("manifest.json");
+        let mut dest_manifest = manifest::read_manifest(&dest_manifest_path).unwrap();
+        dest_manifest.insert(
+            "ED-09/Other/manifest.json".to_string(),
+            manifest::ManifestEntry { sha256sum: "abc".to_string(), size: 3 },
+        );
+        manifest::write_manifest(&dest_manifest_path, &dest_manifest).unwrap();
+
+        let err = check_destination_is_subset(&src_manifest, &dest).unwrap_err();
+        assert!(err.to_string().contains("not in the source dataset"));
+    }
+
+    #[test]
     fn subset_check_fails_when_destination_has_extra_file() {
         let tmp = tempdir().unwrap();
         let state = make_committed_dataset(&tmp, "ds");
@@ -1568,11 +2259,10 @@ mod tests {
         let dest = tmp.path().join("dest");
         duplicate_dataset(&state, &[dest.clone()]).unwrap();
 
-        // Corrupt one entry in the dest manifest
+        // Corrupt a data file's entry in the dest manifest
         let dest_manifest_path = dest.join("manifest.json");
         let mut dest_manifest = manifest::read_manifest(&dest_manifest_path).unwrap();
-        let first_key = dest_manifest.keys().next().unwrap().clone();
-        dest_manifest.get_mut(&first_key).unwrap().sha256sum = "deadbeef".to_string();
+        dest_manifest.get_mut("ED-00/M1/data.bin").unwrap().sha256sum = "deadbeef".to_string();
         manifest::write_manifest(&dest_manifest_path, &dest_manifest).unwrap();
 
         let err = check_destination_is_subset(&src_manifest, &dest).unwrap_err();

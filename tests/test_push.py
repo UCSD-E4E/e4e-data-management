@@ -110,11 +110,13 @@ def test_push_fails_when_destination_has_conflicting_file(
 
         dest = push_path / app.active_dataset.name
 
-        # Corrupt a manifest entry at the destination so the hash differs
+        # Corrupt a data file's manifest entry at the destination so the hash differs.
+        # Not a nested manifest.json entry: those may differ (a mission's manifest changes as
+        # files are committed), and the manifest's key order varies from run to run.
         manifest_path = dest / 'manifest.json'
         with open(manifest_path, encoding='ascii') as f:
             manifest = json.load(f)
-        first_key = next(iter(manifest))
+        first_key = next(k for k in manifest if k.rsplit('/', 1)[-1] != 'manifest.json')
         manifest[first_key]['sha256sum'] = 'deadbeef' * 8
         with open(manifest_path, 'w', encoding='ascii') as f:
             json.dump(manifest, f)

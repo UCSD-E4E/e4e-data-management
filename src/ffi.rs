@@ -11,6 +11,7 @@ use std::cell::RefCell;
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use serde::Serialize;
 
@@ -61,6 +62,40 @@ struct DatasetInfoJson {
     last_site: Option<String>,
     missions: Vec<MissionInfoJson>,
     active_mission: Option<String>,
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Copy control (process-wide: the GUI runs one copy at a time)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Set by [`e4e_cancel`]; cleared when a push or duplicate starts.
+static COPY_CANCEL: AtomicBool = AtomicBool::new(false);
+/// Files copied at once per destination by push and duplicate; 0 = one per CPU core.
+static COPY_JOBS: AtomicUsize = AtomicUsize::new(0);
+
+/// Starts a push or duplicate: clears any earlier cancel and returns its copy settings.
+fn begin_copy() -> dataset::CopyControl<'static> {
+    COPY_CANCEL.store(false, Ordering::Relaxed);
+    dataset::CopyControl {
+        jobs: COPY_JOBS.load(Ordering::Relaxed),
+        cancel: Some(&COPY_CANCEL),
+    }
+}
+
+/// Cancel the push or duplicate in progress (callable from any thread while it runs).
+/// Copies in progress stop within one 64 KiB chunk and their temp files are removed; files
+/// already copied stay, so a re-run resumes.  The operation then fails with
+/// "Operation cancelled".
+#[no_mangle]
+pub extern "C" fn e4e_cancel() {
+    COPY_CANCEL.store(true, Ordering::Relaxed);
+}
+
+/// Set how many files push and duplicate copy at once per destination; 0 = one per CPU
+/// core (the default).  Hard drives do best with 1 or 2.
+#[no_mangle]
+pub extern "C" fn e4e_set_copy_jobs(jobs: u32) {
+    COPY_JOBS.store(jobs as usize, Ordering::Relaxed);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -509,7 +544,8 @@ pub unsafe extern "C" fn e4e_initialize_mission(
         region: region_str.to_string(),
         site: site_str.to_string(),
         mission_name: mission_name_str.to_string(),
-        properties: String::new(),
+        // Must be a JSON object: metadata.json stores it parsed.
+        properties: "{}".to_string(),
         notes: notes_str.to_string(),
     };
 
@@ -726,6 +762,50 @@ pub unsafe extern "C" fn e4e_commit(dm: *mut FfiDataManager, readme: i32) -> i32
     0
 }
 
+/// Commit everything staged in the active dataset (every mission's staged files, then
+/// dataset-level files such as the README), with a progress callback `cb(current, total)`
+/// over staged entries.  Pass NULL for no progress.  On success writes
+/// `{"mission_files": n, "dataset_files": m}` to `*out` and returns 0.
+///
+/// # Safety
+/// `dm` and `out` must be valid non-null pointers.  `cb` may be null.
+#[no_mangle]
+pub unsafe extern "C" fn e4e_commit_all_with_progress(
+    dm: *mut FfiDataManager,
+    out: *mut *mut c_char,
+    cb: Option<ProgressFn>,
+) -> i32 {
+    let dm = &mut *dm;
+    let ds = match dm.ensure_active_dataset() {
+        Ok(ds) => ds,
+        Err(e) => { set_last_error(&e.to_string()); return -1; }
+    };
+
+    let result = dataset::commit_all_staged_with_progress(ds, move |current, total| {
+        if let Some(f) = cb {
+            f(current, total);
+        }
+    });
+
+    // Save whatever was committed, even if a later mission failed.
+    dm.sync_active_dataset_info();
+    let saved = dm.inner.save();
+
+    let summary = match result {
+        Ok(s) => s,
+        Err(e) => { set_last_error(&e.to_string()); return -1; }
+    };
+    if let Err(e) = saved {
+        set_last_error(&e.to_string());
+        return -1;
+    }
+    let json = serde_json::json!({
+        "mission_files": summary.mission_files,
+        "dataset_files": summary.dataset_files,
+    });
+    write_string_out(json.to_string(), out)
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Progress callback type
 // ─────────────────────────────────────────────────────────────────────────────
@@ -743,6 +823,7 @@ unsafe fn push_impl<F: Fn(u64, u64) + Send + Sync>(
     progress: F,
 ) -> i32 {
     let dest_root = PathBuf::from(dest_str);
+    let control = begin_copy();
 
     let ds = match dm.ensure_active_dataset() {
         Ok(ds) => ds,
@@ -779,7 +860,7 @@ unsafe fn push_impl<F: Fn(u64, u64) + Send + Sync>(
         return -1;
     }
 
-    if let Err(e) = dataset::duplicate_dataset_with_progress(ds, &[destination], progress) {
+    if let Err(e) = dataset::duplicate_dataset_with_control(ds, &[destination], control, progress) {
         set_last_error(&e.to_string());
         return -1;
     }
@@ -875,6 +956,45 @@ pub unsafe extern "C" fn e4e_push_with_progress(
     })
 }
 
+/// Duplicate the active dataset into `<root>/<dataset name>` under each root in
+/// `roots_json` (a JSON array of path strings), with a progress callback
+/// `cb(current, total)` spanning all destinations.  Pass NULL for no progress.
+///
+/// Unlike push, this does not require the dataset to be complete and does not mark
+/// it pushed, so it can be repeated (e.g. daily backups to field drives).
+///
+/// # Safety
+/// `dm` and `roots_json` must be valid non-null pointers.  `cb` may be null.
+#[no_mangle]
+pub unsafe extern "C" fn e4e_duplicate_with_progress(
+    dm: *mut FfiDataManager,
+    roots_json: *const c_char,
+    cb: Option<ProgressFn>,
+) -> i32 {
+    let dm = &mut *dm;
+    let roots_str = match cstr_to_str(roots_json, "roots_json") { Ok(s) => s, Err(_) => return -1 };
+    let roots: Vec<String> = match serde_json::from_str(roots_str) {
+        Ok(v) => v,
+        Err(e) => { set_last_error(&format!("Invalid destinations JSON: {}", e)); return -1; }
+    };
+    let roots: Vec<PathBuf> = roots.iter().map(PathBuf::from).collect();
+    let control = begin_copy();
+
+    let ds = match dm.ensure_active_dataset() {
+        Ok(ds) => ds,
+        Err(e) => { set_last_error(&e.to_string()); return -1; }
+    };
+
+    match dataset::duplicate_dataset_into_roots_with_control(ds, &roots, control, move |current, total| {
+        if let Some(f) = cb {
+            f(current, total);
+        }
+    }) {
+        Ok(_) => 0,
+        Err(e) => { set_last_error(&e.to_string()); -1 }
+    }
+}
+
 /// Validate the active dataset and return a JSON array of failure strings.
 /// On success, writes a heap-allocated JSON string to `*out` and returns 0.
 ///
@@ -953,6 +1073,48 @@ pub unsafe extern "C" fn e4e_remove_mission(
     0
 }
 
+/// Unstage every staged file of the active mission (the CLI's `reset`).  Staged dataset-level
+/// files such as the README stay staged, and nothing is deleted from disk.  Does nothing when
+/// no mission is active.
+///
+/// # Safety
+/// `dm` must be a valid non-null pointer.
+#[no_mangle]
+pub unsafe extern "C" fn e4e_reset(dm: *mut FfiDataManager) -> i32 {
+    let dm = &mut *dm;
+
+    let mission_name = match dm.active_mission_name.clone().filter(|s| !s.is_empty()) {
+        Some(n) => n,
+        None => return 0,
+    };
+
+    let ds = match dm.ensure_active_dataset() {
+        Ok(ds) => ds,
+        Err(e) => { set_last_error(&e.to_string()); return -1; }
+    };
+    if let Some(mission) = ds.missions.iter_mut().find(|m| m.record.name == mission_name) {
+        mission.staged_files.clear();
+    }
+    let root = ds.root.clone();
+
+    let db = match DatasetDb::open(&root) {
+        Ok(db) => db,
+        Err(e) => { set_last_error(&e.to_string()); return -1; }
+    };
+    if let Err(e) = db.clear_mission_staged_files(&mission_name) {
+        set_last_error(&e.to_string());
+        return -1;
+    }
+
+    dm.sync_active_dataset_info();
+    if let Err(e) = dm.inner.save() {
+        set_last_error(&e.to_string());
+        return -1;
+    }
+
+    0
+}
+
 /// Prune pushed or missing datasets. Returns a JSON array of removed dataset names.
 /// On success, writes to `*out` and returns 0.
 ///
@@ -1004,5 +1166,209 @@ pub unsafe extern "C" fn e4e_prune(dm: *mut FfiDataManager, out: *mut *mut c_cha
     match serde_json::to_string(&to_remove) {
         Ok(s) => write_string_out(s, out),
         Err(e) => { set_last_error(&e.to_string()); -1 }
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Tests (exercise the C ABI the desktop GUI uses)
+// ─────────────────────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::CString;
+    use tempfile::tempdir;
+
+    fn c(s: &str) -> CString {
+        CString::new(s).unwrap()
+    }
+
+    fn last_error() -> String {
+        unsafe { CStr::from_ptr(e4e_last_error()).to_string_lossy().into_owned() }
+    }
+
+    /// Creates a dataset with one mission and one committed file through the C ABI.
+    unsafe fn setup(tmp: &tempfile::TempDir) -> *mut FfiDataManager {
+        let cfg = c(tmp.path().join("cfg").to_str().unwrap());
+        let data_dir = tmp.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let dm = e4e_dm_load(cfg.as_ptr());
+        assert!(!dm.is_null(), "{}", last_error());
+
+        assert_eq!(
+            e4e_initialize_dataset(
+                dm,
+                c("2026-12-04").as_ptr(),
+                c("VZ").as_ptr(),
+                c("Caracas").as_ptr(),
+                c(data_dir.to_str().unwrap()).as_ptr(),
+            ),
+            0,
+            "{}",
+            last_error()
+        );
+        assert_eq!(
+            e4e_initialize_mission(
+                dm,
+                c("2026-12-04T09:00:00-04:00").as_ptr(),
+                c("lidar-01").as_ptr(),
+                c("VE").as_ptr(),
+                c("Distrito Capital").as_ptr(),
+                c("Caño Amarillo").as_ptr(),
+                c("Pass 1").as_ptr(),
+                c("").as_ptr(),
+            ),
+            0,
+            "{}",
+            last_error()
+        );
+
+        let src = tmp.path().join("scan.bin");
+        std::fs::write(&src, b"scan").unwrap();
+        let paths = c(&serde_json::to_string(&[src.to_str().unwrap()]).unwrap());
+        assert_eq!(e4e_add_files(dm, paths.as_ptr(), 0, std::ptr::null()), 0, "{}", last_error());
+        assert_eq!(e4e_commit(dm, 0), 0, "{}", last_error());
+        dm
+    }
+
+    #[test]
+    fn initialize_mission_via_ffi_succeeds() {
+        let tmp = tempdir().unwrap();
+        unsafe {
+            let dm = setup(&tmp);
+            e4e_dm_free(dm);
+        }
+    }
+
+    #[test]
+    fn duplicate_via_ffi_copies_into_named_folder_on_each_root() {
+        let tmp = tempdir().unwrap();
+        unsafe {
+            let dm = setup(&tmp);
+            let roots = [tmp.path().join("ssd_a"), tmp.path().join("ssd_ñ")];
+            let roots_json = c(&serde_json::to_string(
+                &roots.iter().map(|r| r.to_str().unwrap()).collect::<Vec<_>>(),
+            )
+            .unwrap());
+
+            assert_eq!(
+                e4e_duplicate_with_progress(dm, roots_json.as_ptr(), None),
+                0,
+                "{}",
+                last_error()
+            );
+            // Repeatable.
+            assert_eq!(
+                e4e_duplicate_with_progress(dm, roots_json.as_ptr(), None),
+                0,
+                "{}",
+                last_error()
+            );
+            for root in &roots {
+                let ds = root.join("2026.12.04.VZ.Caracas");
+                assert!(ds.join("manifest.json").exists());
+                assert!(ds.join("ED-00").join("Pass 1").join("scan.bin").exists());
+            }
+            // Not marked pushed.
+            assert!(!dm.as_mut().unwrap().ensure_active_dataset().unwrap().pushed);
+            e4e_dm_free(dm);
+        }
+    }
+
+    #[test]
+    fn commit_all_via_ffi_commits_staged_mission_and_readme() {
+        let tmp = tempdir().unwrap();
+        unsafe {
+            let dm = setup(&tmp);
+            let more = tmp.path().join("más.bin");
+            let readme = tmp.path().join("README.md");
+            std::fs::write(&more, b"more").unwrap();
+            std::fs::write(&readme, b"# VZ").unwrap();
+            let p = c(&serde_json::to_string(&[more.to_str().unwrap()]).unwrap());
+            assert_eq!(e4e_add_files(dm, p.as_ptr(), 0, std::ptr::null()), 0, "{}", last_error());
+            let r = c(&serde_json::to_string(&[readme.to_str().unwrap()]).unwrap());
+            assert_eq!(e4e_add_files(dm, r.as_ptr(), 1, std::ptr::null()), 0, "{}", last_error());
+
+            let mut out: *mut c_char = std::ptr::null_mut();
+            assert_eq!(e4e_commit_all_with_progress(dm, &mut out, None), 0, "{}", last_error());
+            let json: serde_json::Value =
+                serde_json::from_str(CStr::from_ptr(out).to_str().unwrap()).unwrap();
+            e4e_string_free(out);
+            assert_eq!(json["mission_files"], 1);
+            assert_eq!(json["dataset_files"], 1);
+
+            let ds = dm.as_mut().unwrap().ensure_active_dataset().unwrap();
+            assert!(ds.root.join("ED-00").join("Pass 1").join("más.bin").exists());
+            dataset::check_complete(ds).unwrap();
+            e4e_dm_free(dm);
+        }
+    }
+
+    #[test]
+    fn add_directory_via_ffi_stages_every_file_recursively() {
+        let tmp = tempdir().unwrap();
+        unsafe {
+            let dm = setup(&tmp);
+            let card = tmp.path().join("card");
+            std::fs::create_dir_all(card.join("DCIM").join("100GOPRO")).unwrap();
+            std::fs::write(card.join("top.txt"), b"top").unwrap();
+            std::fs::write(card.join("DCIM").join("100GOPRO").join("GX01.MP4"), b"video").unwrap();
+            // Trailing separator, as the GUI's folder entries carry.
+            let dir = format!("{}{}", card.to_str().unwrap(), std::path::MAIN_SEPARATOR);
+            let p = c(&serde_json::to_string(&[dir]).unwrap());
+            assert_eq!(e4e_add_files(dm, p.as_ptr(), 0, c("raw").as_ptr()), 0, "{}", last_error());
+            assert_eq!(e4e_commit(dm, 0), 0, "{}", last_error());
+
+            let ds = dm.as_mut().unwrap().ensure_active_dataset().unwrap();
+            let raw = ds.root.join("ED-00").join("Pass 1").join("raw");
+            assert!(raw.join("card").join("top.txt").exists());
+            assert!(raw.join("card").join("DCIM").join("100GOPRO").join("GX01.MP4").exists());
+            assert!(!raw.join("top.txt").exists(), "folder name itself is kept");
+            e4e_dm_free(dm);
+        }
+    }
+
+    #[test]
+    fn reset_via_ffi_unstages_active_mission_and_keeps_readme() {
+        let tmp = tempdir().unwrap();
+        unsafe {
+            let dm = setup(&tmp);
+            let extra = tmp.path().join("wrong.bin");
+            let readme = tmp.path().join("README.md");
+            std::fs::write(&extra, b"wrong").unwrap();
+            std::fs::write(&readme, b"# VZ").unwrap();
+            let p = c(&serde_json::to_string(&[extra.to_str().unwrap()]).unwrap());
+            assert_eq!(e4e_add_files(dm, p.as_ptr(), 0, std::ptr::null()), 0, "{}", last_error());
+            let r = c(&serde_json::to_string(&[readme.to_str().unwrap()]).unwrap());
+            assert_eq!(e4e_add_files(dm, r.as_ptr(), 1, std::ptr::null()), 0, "{}", last_error());
+
+            assert_eq!(e4e_reset(dm), 0, "{}", last_error());
+
+            // Unstaged on disk too: a fresh load sees nothing staged in the mission.
+            let root = dm.as_mut().unwrap().ensure_active_dataset().unwrap().root.clone();
+            let state = dataset::load_dataset_state(&root).unwrap();
+            assert!(state.missions.iter().all(|m| m.staged_files.is_empty()));
+            assert!(extra.exists(), "source files are left alone");
+
+            let mut out: *mut c_char = std::ptr::null_mut();
+            assert_eq!(e4e_commit_all_with_progress(dm, &mut out, None), 0, "{}", last_error());
+            let json: serde_json::Value =
+                serde_json::from_str(CStr::from_ptr(out).to_str().unwrap()).unwrap();
+            e4e_string_free(out);
+            assert_eq!(json["mission_files"], 0);
+            assert_eq!(json["dataset_files"], 1, "README stays staged");
+            e4e_dm_free(dm);
+        }
+    }
+
+    #[test]
+    fn duplicate_via_ffi_reports_bad_json() {
+        let tmp = tempdir().unwrap();
+        unsafe {
+            let dm = setup(&tmp);
+            assert_eq!(e4e_duplicate_with_progress(dm, c("not json").as_ptr(), None), -1);
+            assert!(last_error().contains("Invalid destinations JSON"));
+            e4e_dm_free(dm);
+        }
     }
 }
