@@ -23,6 +23,7 @@ pub type ManifestData = HashMap<String, ManifestEntry>;
 
 /// Copy `src` to a temp file beside `dst`, verify the hash, flush it to disk, then rename
 /// into place.  If the hash does not match or the write fails, the temp file is removed.
+#[cfg(test)]
 pub fn copy_and_verify(src: &Path, dst: &Path, expected_hash: &str) -> Result<()> {
     copy_and_verify_until(src, dst, expected_hash, &|| false)
 }

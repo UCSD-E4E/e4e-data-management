@@ -988,6 +988,7 @@ where
 /// an earlier copy of this dataset (its manifest is a subset of the source) or an
 /// empty directory.  Progress is reported as one `(current, total)` sequence across
 /// all destinations.  Returns the dataset directories written.
+#[cfg(test)]
 pub fn duplicate_dataset_into_roots_with_progress<F>(
     state: &DatasetState,
     roots: &[PathBuf],
