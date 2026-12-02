@@ -28,7 +28,7 @@
                         IsEnabled="{Binding HasActiveDataset}"
                         Margin="0,0,4,0" />
 
-                <Button Content="Add Files"
+                <Button Content="Stage Data"
                         Name="AddFilesButton"
                         IsEnabled="{Binding HasActiveMission}"
                         Margin="0,0,4,0" />

@@ -3,7 +3,7 @@
         xmlns:vm="clr-namespace:E4EDataManagement.UI.ViewModels"
         x:Class="E4EDataManagement.UI.Views.AddFilesDialog"
         x:DataType="vm:AddFilesViewModel"
-        Title="Add Files"
+        Title="Stage Data"
         Width="500" Height="420"
         MinHeight="320"
         WindowStartupLocation="CenterOwner">
@@ -60,7 +60,7 @@
             <Button Content="Cancel"
                     Name="CancelButton"
                     Width="80" />
-            <Button Content="Add"
+            <Button Content="Stage"
                     Name="OkButton"
                     Width="80"
                     IsEnabled="{Binding CanConfirm}"
