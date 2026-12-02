@@ -34,6 +34,10 @@ public partial class MainWindowViewModel : ViewModelBase
     [NotifyCanExecuteChangedFor(nameof(DuplicateCommand))]
     [NotifyCanExecuteChangedFor(nameof(ValidateCommand))]
     [NotifyCanExecuteChangedFor(nameof(CommitCommand))]
+    [NotifyCanExecuteChangedFor(nameof(PruneCommand))]
+    [NotifyPropertyChangedFor(nameof(CanCreateDataset))]
+    [NotifyPropertyChangedFor(nameof(CanCreateMission))]
+    [NotifyPropertyChangedFor(nameof(CanStageData))]
     private bool _isOperationRunning;
     [ObservableProperty] private double _operationProgress;
     [ObservableProperty] private string _progressText = string.Empty;
@@ -140,6 +144,18 @@ public partial class MainWindowViewModel : ViewModelBase
     /// <summary>True when the active dataset has an active mission.</summary>
     public bool HasActiveMission => Datasets.FirstOrDefault(d => d.IsActive)?.ActiveMission != null;
 
+    // A commit, push, duplicate or validate reads the dataset in the background; creating a
+    // dataset or mission, staging or pruning meanwhile would change it underneath that copy.
+
+    /// <summary>New Dataset is allowed: no operation is running.</summary>
+    public bool CanCreateDataset => !IsOperationRunning;
+
+    /// <summary>New Mission is allowed: a dataset is active and no operation is running.</summary>
+    public bool CanCreateMission => HasActiveDataset && !IsOperationRunning;
+
+    /// <summary>Stage Data is allowed: a mission is active and no operation is running.</summary>
+    public bool CanStageData => HasActiveMission && !IsOperationRunning;
+
     // ── Commands ─────────────────────────────────────────────────────────────
 
     /// <summary>Reload the dataset list and status from the native layer.</summary>
@@ -181,6 +197,8 @@ public partial class MainWindowViewModel : ViewModelBase
 
             OnPropertyChanged(nameof(HasActiveDataset));
             OnPropertyChanged(nameof(HasActiveMission));
+            OnPropertyChanged(nameof(CanCreateMission));
+            OnPropertyChanged(nameof(CanStageData));
             CommitCommand.NotifyCanExecuteChanged();
         }
         catch (E4EException ex)
@@ -302,8 +320,10 @@ public partial class MainWindowViewModel : ViewModelBase
         }
     }
 
+    private bool CanPrune() => !IsOperationRunning;
+
     /// <summary>Prune pushed and missing datasets, then refresh.</summary>
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanPrune))]
     private void Prune()
     {
         try
