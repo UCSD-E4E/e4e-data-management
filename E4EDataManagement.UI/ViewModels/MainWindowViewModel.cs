@@ -226,6 +226,10 @@ public partial class MainWindowViewModel : ViewModelBase
             OnPropertyChanged(nameof(CanCreateMission));
             OnPropertyChanged(nameof(CanStageData));
             CommitCommand.NotifyCanExecuteChanged();
+            // Which dataset and mission are active may have changed (New Dataset, New Mission,
+            // the CLI): Set Active depends on that, not only on the selection.
+            ActivateDatasetCommand.NotifyCanExecuteChanged();
+            ActivateMissionCommand.NotifyCanExecuteChanged();
         }
         catch (E4EException ex)
         {
@@ -476,8 +480,10 @@ public partial class MainWindowViewModel : ViewModelBase
         try
         {
             await Task.Run(() => _dm.InitializeDataset(date, project, location, directory));
-            StatusText = $"Dataset {date}.{project}.{location} created.";
             Refresh();
+            // Show the new dataset: it is now the active one.
+            SelectedDataset = Datasets.FirstOrDefault(d => d.IsActive) ?? SelectedDataset;
+            StatusText = $"Dataset {date}.{project}.{location} created.";
         }
         catch (E4EException ex)
         {
