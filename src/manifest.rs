@@ -21,9 +21,21 @@ pub struct ManifestEntry {
 
 pub type ManifestData = HashMap<String, ManifestEntry>;
 
-/// Copy `src` to a temp file beside `dst`, verify the hash, then rename into place.
-/// If the hash does not match or the write fails, the temp file is removed.
+/// Copy `src` to a temp file beside `dst`, verify the hash, flush it to disk, then rename
+/// into place.  If the hash does not match or the write fails, the temp file is removed.
+#[cfg(test)]
 pub fn copy_and_verify(src: &Path, dst: &Path, expected_hash: &str) -> Result<()> {
+    copy_and_verify_until(src, dst, expected_hash, &|| false)
+}
+
+/// [`copy_and_verify`] that gives up with [`E4EError::Cancelled`] (removing the temp file)
+/// as soon as `should_stop` returns true; it is checked before every 64 KiB chunk.
+pub fn copy_and_verify_until(
+    src: &Path,
+    dst: &Path,
+    expected_hash: &str,
+    should_stop: &(dyn Fn() -> bool + Sync),
+) -> Result<()> {
     let tmp_name = format!(
         "{}{}",
         dst.file_name().unwrap_or_default().to_string_lossy(),
@@ -41,6 +53,9 @@ pub fn copy_and_verify(src: &Path, dst: &Path, expected_hash: &str) -> Result<()
         let mut hasher = Sha256::new();
         let mut buf = [0u8; 65536];
         loop {
+            if should_stop() {
+                return Err(E4EError::Cancelled);
+            }
             let n = src_file.read(&mut buf).map_err(|e| {
                 E4EError::Runtime(format!("Cannot read '{}': {}", src.display(), e))
             })?;
@@ -61,6 +76,12 @@ pub fn copy_and_verify(src: &Path, dst: &Path, expected_hash: &str) -> Result<()
                 computed
             )));
         }
+        // Flush to the device before the rename makes the file look complete, so a finished
+        // copy is on disk rather than in the OS write cache.
+        tmp_file.sync_all().map_err(|e| {
+            E4EError::Runtime(format!("Cannot flush '{}': {}", tmp.display(), e))
+        })?;
+        drop(tmp_file);
         fs::rename(&tmp, dst).map_err(|e| {
             E4EError::Runtime(format!(
                 "Cannot rename '{}' to '{}': {}",
@@ -527,6 +548,19 @@ mod tests {
         // temp file should also be cleaned up
         let tmp = dst.with_file_name("dst.bin.e4edm_tmp");
         assert!(!tmp.exists(), "temp file should be cleaned up");
+    }
+
+    #[test]
+    fn copy_and_verify_until_stops_and_cleans_up() {
+        let dir = tempdir().unwrap();
+        let src = dir.path().join("src.bin");
+        let dst = dir.path().join("dst.bin");
+        write_file(&src, b"real content");
+        let hash = compute_file_hash(&src).unwrap();
+        let result = copy_and_verify_until(&src, &dst, &hash, &|| true);
+        assert!(matches!(result, Err(E4EError::Cancelled)));
+        assert!(!dst.exists());
+        assert!(!dst.with_file_name("dst.bin.e4edm_tmp").exists());
     }
 
     // ── collect_validation_failures ──────────────────────────────

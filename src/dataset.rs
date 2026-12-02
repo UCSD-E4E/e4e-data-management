@@ -1,7 +1,7 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use rayon::prelude::*;
 
@@ -797,6 +797,22 @@ pub fn get_dataset_files(root: &Path) -> Vec<PathBuf> {
     files
 }
 
+/// How a duplicate or push copies files.
+#[derive(Clone, Copy, Default)]
+pub struct CopyControl<'a> {
+    /// Files copied at once per destination; 0 means one per CPU core.  Hard drives are much
+    /// faster with 1 or 2: parallel writers make them seek.
+    pub jobs: usize,
+    /// Set to cancel: copies in progress stop within one chunk and nothing further starts.
+    pub cancel: Option<&'a AtomicBool>,
+}
+
+impl CopyControl<'_> {
+    fn cancelled(&self) -> bool {
+        self.cancel.is_some_and(|c| c.load(Ordering::Relaxed))
+    }
+}
+
 /// Duplicate the dataset to each destination, calling `progress(current, total)` as
 /// files are copied and then verified.  Progress runs 1..N during the copy phase and
 /// N+1..2N during the destination validation phase.
@@ -808,6 +824,32 @@ pub fn duplicate_dataset_with_progress<F>(
 where
     F: Fn(u64, u64) + Send + Sync,
 {
+    duplicate_dataset_with_control(state, destinations, CopyControl::default(), progress)
+}
+
+/// [`duplicate_dataset_with_progress`] with a parallelism limit and a cancel flag.  The first
+/// failure (or a cancel) stops every copy in progress within one chunk; their temp files are
+/// removed, and files already copied stay, so a re-run resumes.
+pub fn duplicate_dataset_with_control<F>(
+    state: &DatasetState,
+    destinations: &[PathBuf],
+    control: CopyControl<'_>,
+    progress: F,
+) -> Result<()>
+where
+    F: Fn(u64, u64) + Send + Sync,
+{
+    let pool = if control.jobs > 0 {
+        Some(
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(control.jobs)
+                .build()
+                .map_err(|e| E4EError::Runtime(format!("Cannot start copy threads: {}", e)))?,
+        )
+    } else {
+        None
+    };
+
     let manifest_path = state.root.join(MANIFEST_NAME);
     let manifest_data = manifest::read_manifest(&manifest_path)?;
     let file_count = manifest_data.len() as u64;
@@ -824,12 +866,19 @@ where
         // Phase 1: copy files in parallel, verifying hash during the write.
         // Each file is hashed as it is streamed to the destination, so no
         // separate re-read of the destination is needed for copied files.
+        if control.cancelled() {
+            return Err(E4EError::Cancelled);
+        }
+
         let counter = AtomicU64::new(0);
         let first_error: std::sync::Mutex<Option<E4EError>> = std::sync::Mutex::new(None);
+        // Set on the first failure so copies already running give up too.
+        let failed = AtomicBool::new(false);
+        let should_stop = || failed.load(Ordering::Relaxed) || control.cancelled();
 
-        entries.par_iter().for_each(|(rel_path, entry)| {
-            // Stop early if a previous iteration already failed.
-            if first_error.lock().unwrap().is_some() {
+        let copy_one = |(rel_path, entry): &(&String, &manifest::ManifestEntry)| {
+            // Stop early if a previous iteration already failed or the copy was cancelled.
+            if should_stop() {
                 return;
             }
 
@@ -865,24 +914,38 @@ where
                         )));
                     }
                     // Copy and verify the hash inline — no second read needed.
-                    manifest::copy_and_verify(&src, &dst, &entry.sha256sum)?;
+                    manifest::copy_and_verify_until(&src, &dst, &entry.sha256sum, &should_stop)?;
                 }
                 Ok(())
             })();
 
             if let Err(e) = result {
+                failed.store(true, Ordering::Relaxed);
                 let mut guard = first_error.lock().unwrap();
-                if guard.is_none() {
+                // Keep the real cause: copies stopped because of it report Cancelled.
+                let replace = match (&*guard, &e) {
+                    (None, _) => true,
+                    (Some(E4EError::Cancelled), other) => !matches!(other, E4EError::Cancelled),
+                    _ => false,
+                };
+                if replace {
                     *guard = Some(e);
                 }
             }
 
             let i = counter.fetch_add(1, Ordering::Relaxed);
             progress(i + 1, total);
-        });
+        };
+        match &pool {
+            Some(pool) => pool.install(|| entries.par_iter().for_each(copy_one)),
+            None => entries.par_iter().for_each(copy_one),
+        }
 
         if let Some(e) = first_error.into_inner().unwrap() {
             return Err(e);
+        }
+        if control.cancelled() {
+            return Err(E4EError::Cancelled);
         }
 
         // Phase 2: check for unlisted files at the destination.
@@ -936,9 +999,24 @@ where
 /// an earlier copy of this dataset (its manifest is a subset of the source) or an
 /// empty directory.  Progress is reported as one `(current, total)` sequence across
 /// all destinations.  Returns the dataset directories written.
+#[cfg(test)]
 pub fn duplicate_dataset_into_roots_with_progress<F>(
     state: &DatasetState,
     roots: &[PathBuf],
+    progress: F,
+) -> Result<Vec<PathBuf>>
+where
+    F: Fn(u64, u64) + Send + Sync,
+{
+    duplicate_dataset_into_roots_with_control(state, roots, CopyControl::default(), progress)
+}
+
+/// [`duplicate_dataset_into_roots_with_progress`] with a parallelism limit and a cancel flag
+/// (see [`CopyControl`]).  A cancel returns [`E4EError::Cancelled`].
+pub fn duplicate_dataset_into_roots_with_control<F>(
+    state: &DatasetState,
+    roots: &[PathBuf],
+    control: CopyControl<'_>,
     progress: F,
 ) -> Result<Vec<PathBuf>>
 where
@@ -995,11 +1073,16 @@ where
     let total = per_dest * destinations.len() as u64;
     for (i, dest) in destinations.iter().enumerate() {
         let offset = per_dest * i as u64;
-        duplicate_dataset_with_progress(state, std::slice::from_ref(dest), |current, _| {
+        duplicate_dataset_with_control(state, std::slice::from_ref(dest), control, |current, _| {
             progress(offset + current.min(per_dest), total)
         })
-        .map_err(|e| {
-            E4EError::Runtime(format!("Duplicate to '{}' failed: {}", dest.display(), error_text(e)))
+        .map_err(|e| match e {
+            E4EError::Cancelled => E4EError::Cancelled,
+            e => E4EError::Runtime(format!(
+                "Duplicate to '{}' failed: {}",
+                dest.display(),
+                error_text(e)
+            )),
         })?;
     }
     progress(total, total);
@@ -1076,6 +1159,11 @@ pub fn create_zip(state: &DatasetState, zip_path: &Path) -> Result<()> {
 
 /// Parse the date part from an ISO 8601 datetime string.
 /// Returns a "YYYY-MM-DD" string (date portion only).
+///
+/// The date is taken as written, in the timestamp's own offset, with no conversion: day 0 (a
+/// naive date) is read in that same offset, so the expedition day is the mission's local
+/// calendar day.  This holds across a daylight-saving change or a timezone boundary, as long as
+/// the timestamp carries the local offset; a UTC ("Z") timestamp yields the UTC day.
 pub fn parse_date_from_iso(iso: &str) -> Result<String> {
     // ISO strings may be "2023-03-02T19:38:00-08:00" or just "2023-03-02"
     let date_part = iso.split('T').next().unwrap_or(iso);
@@ -1232,6 +1320,28 @@ mod tests {
         let record = add_mission(&mut state, &meta("2023-03-03T08:00:00+00:00", "M2")).unwrap();
         assert_eq!(record.name, "ED-01 M2");
         assert!(root.join("ED-01").join("M2").exists());
+    }
+
+    #[test]
+    fn add_mission_uses_local_date_of_timestamp_offset() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path().join("ds");
+        let mut state = create_dataset(&root, "2026-12-04").unwrap();
+        // 21:30 in Venezuela (UTC-4) is already 2026-12-06 in UTC; still ED-01 locally.
+        let record = add_mission(&mut state, &meta("2026-12-05T21:30:00-04:00", "Evening")).unwrap();
+        assert_eq!(record.name, "ED-01 Evening");
+    }
+
+    #[test]
+    fn add_mission_across_daylight_saving_change_counts_local_days() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path().join("ds");
+        // Day 0 in PST (-08:00); US DST starts 2026-03-08, after which offsets are -07:00.
+        let mut state = create_dataset(&root, "2026-03-07").unwrap();
+        let late = add_mission(&mut state, &meta("2026-03-08T23:30:00-07:00", "Late")).unwrap();
+        assert_eq!(late.name, "ED-01 Late");
+        let early = add_mission(&mut state, &meta("2026-03-09T00:30:00-07:00", "Early")).unwrap();
+        assert_eq!(early.name, "ED-02 Early");
     }
 
     #[test]
@@ -1832,6 +1942,40 @@ mod tests {
             // Nothing loose at the drive root.
             assert!(!root.join("manifest.json").exists());
         }
+    }
+
+    #[test]
+    fn duplicate_with_one_job_copies_everything() {
+        let tmp = tempdir().unwrap();
+        let state = make_committed_dataset(&tmp, "ds");
+        let root = tmp.path().join("hdd");
+        let control = CopyControl { jobs: 1, cancel: None };
+        duplicate_dataset_into_roots_with_control(&state, std::slice::from_ref(&root), control, |_, _| {})
+            .unwrap();
+        assert_eq!(
+            fs::read(root.join("ds").join("ED-00").join("M1").join("data.bin")).unwrap(),
+            b"payload"
+        );
+        assert!(root.join("ds").join("manifest.json").exists());
+    }
+
+    #[test]
+    fn duplicate_cancelled_copies_nothing_and_writes_no_manifest() {
+        let tmp = tempdir().unwrap();
+        let state = make_committed_dataset(&tmp, "ds");
+        let root = tmp.path().join("ssd");
+        let cancel = AtomicBool::new(true);
+        let control = CopyControl { jobs: 0, cancel: Some(&cancel) };
+        let err = duplicate_dataset_into_roots_with_control(
+            &state,
+            std::slice::from_ref(&root),
+            control,
+            |_, _| {},
+        )
+        .unwrap_err();
+        assert!(matches!(err, E4EError::Cancelled), "{err}");
+        assert!(!root.join("ds").join("manifest.json").exists());
+        assert!(!root.join("ds").join("ED-00").join("M1").join("data.bin").exists());
     }
 
     #[test]

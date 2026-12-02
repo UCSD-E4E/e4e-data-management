@@ -21,7 +21,8 @@
                        Margin="0,0,10,8" />
             <TextBox Grid.Row="0" Grid.Column="1"
                      Text="{Binding Timestamp}"
-                     Watermark="2024-03-15T09:00:00Z"
+                     Watermark="2024-03-15T09:00:00-04:00"
+                     ToolTip.Tip="Capture time with the local UTC offset. The date as written sets the expedition day (ED), so keep the local offset rather than converting to UTC (Z)."
                      Margin="0,0,0,8" />
 
             <TextBlock Grid.Row="1" Grid.Column="0"
