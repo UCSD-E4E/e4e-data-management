@@ -33,8 +33,10 @@ public partial class MainWindow : Window
 
         this.FindControl<Button>("AddFilesButton")!.Click += async (_, _) =>
         {
-            var dialog = new AddFilesDialog();
+            var dialog = new AddFilesDialog { StartFolder = Vm.StagingSourcePath };
             var result = await dialog.ShowDialog<AddFilesViewModel?>(this);
+            if (dialog.LastFolder is not null)
+                Vm.RememberStagingSource(dialog.LastFolder);
             if (result is not null)
                 await Vm.ExecuteAddFilesAsync(
                     result.Files,
@@ -44,25 +46,29 @@ public partial class MainWindow : Window
 
         this.FindControl<Button>("BrowsePushButton")!.Click += async (_, _) =>
         {
-            var folders = await PickFoldersAsync("Select push destination folder", allowMultiple: false);
+            var folders = await PickFoldersAsync(
+                "Select push destination folder", allowMultiple: false, Vm.PushPath);
             if (folders.Count > 0)
                 Vm.PushPath = folders[0];
         };
 
         this.FindControl<Button>("BrowseDuplicateButton")!.Click += async (_, _) =>
         {
-            var folders = await PickFoldersAsync("Add duplicate destination folder(s)", allowMultiple: true);
+            var folders = await PickFoldersAsync(
+                "Add duplicate destination folder(s)", allowMultiple: true,
+                MainWindowViewModel.ParseDestinations(Vm.DuplicatePaths).LastOrDefault());
             if (folders.Count > 0)
                 Vm.AddDuplicateDestinations(folders);
         };
     }
 
-    private async Task<List<string>> PickFoldersAsync(string title, bool allowMultiple)
+    private async Task<List<string>> PickFoldersAsync(string title, bool allowMultiple, string? startFolder)
     {
         var folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
         {
             Title = title,
-            AllowMultiple = allowMultiple
+            AllowMultiple = allowMultiple,
+            SuggestedStartLocation = await PickerLocations.StartFolderAsync(StorageProvider, startFolder)
         });
         return folders
             .Select(f => f.TryGetLocalPath() ?? f.Path.LocalPath)
