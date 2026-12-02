@@ -15,7 +15,7 @@
             <Button Content="Add Files…" Name="AddFilesButton" />
             <Button Content="Add Folder…"
                     Name="AddFolderButton"
-                    ToolTip.Tip="Add every file in a folder, including its subfolders" />
+                    ToolTip.Tip="Add a folder and everything in it; the folder itself is kept in the mission" />
             <Button Content="Remove"
                     Command="{Binding RemoveSelectedCommand}"
                     IsEnabled="{Binding CanRemove}" />

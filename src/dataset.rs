@@ -351,6 +351,10 @@ pub fn remove_mission(state: &mut DatasetState, mission_name: &str) -> Result<()
 }
 
 /// Stage files for a mission (pre-compute hashes).
+///
+/// A file lands at `<mission>/<destination>/<file name>`.  A directory is staged
+/// recursively and keeps its own name: `/x/y` lands at
+/// `<mission>/<destination>/y/...` (a filesystem root's contents go straight in).
 pub fn stage_mission_files(
     state: &mut DatasetState,
     mission_name: &str,
@@ -382,6 +386,13 @@ pub fn stage_mission_files(
                 hash,
             });
         } else if origin.is_dir() {
+            // Keep the folder itself: staging /x/y lands in <dst>/y/...  A
+            // filesystem or drive root has no name, so its contents go
+            // straight into <dst>.
+            let dir_dst = match origin.file_name() {
+                Some(name) => dst.join(name),
+                None => dst.clone(),
+            };
             for entry in walkdir::WalkDir::new(&origin)
                 .into_iter()
                 .filter_map(|e| e.ok())
@@ -389,7 +400,7 @@ pub fn stage_mission_files(
             {
                 let file = entry.path();
                 let rel = file.strip_prefix(&origin).unwrap();
-                let target = dst.join(rel);
+                let target = dir_dst.join(rel);
                 let hash = manifest::compute_file_hash(file)?;
                 new_staged.push(StagedFileRecord {
                     origin_path: file.to_string_lossy().into_owned(),
@@ -1392,6 +1403,47 @@ mod tests {
         commit_mission_files(&mut state, "ED-00 M1").unwrap();
 
         assert!(root.join("ED-00").join("M1").join("subdir").join("data.bin").exists());
+    }
+
+    #[test]
+    fn stage_directory_keeps_folder_name() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path().join("ds");
+        let mut state = create_dataset(&root, "2023-03-02").unwrap();
+        add_mission(&mut state, &meta("2023-03-02T10:00:00+00:00", "M1")).unwrap();
+
+        let job = tmp.path().join("src").join("Job 1");
+        fs::create_dir_all(job.join("Setup 1")).unwrap();
+        fs::write(job.join("job.json"), b"job").unwrap();
+        fs::write(job.join("Setup 1").join("scan.bin"), b"scan").unwrap();
+
+        // With and without a trailing separator.
+        let with_sep = PathBuf::from(format!("{}{}", job.display(), std::path::MAIN_SEPARATOR));
+        stage_mission_files(&mut state, "ED-00 M1", &[with_sep], None).unwrap();
+        stage_mission_files(&mut state, "ED-00 M1", &[job], None).unwrap();
+        assert_eq!(state.missions[0].staged_files.len(), 2);
+        commit_mission_files(&mut state, "ED-00 M1").unwrap();
+
+        let m = root.join("ED-00").join("M1");
+        assert!(m.join("Job 1").join("job.json").exists());
+        assert!(m.join("Job 1").join("Setup 1").join("scan.bin").exists());
+        assert!(!m.join("job.json").exists());
+    }
+
+    #[test]
+    fn stage_directory_with_destination_nests_folder_under_it() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path().join("ds");
+        let mut state = create_dataset(&root, "2023-03-02").unwrap();
+        add_mission(&mut state, &meta("2023-03-02T10:00:00+00:00", "M1")).unwrap();
+
+        let card = tmp.path().join("card");
+        fs::create_dir_all(&card).unwrap();
+        fs::write(card.join("a.bin"), b"a").unwrap();
+        stage_mission_files(&mut state, "ED-00 M1", &[card], Some(Path::new("raw"))).unwrap();
+        commit_mission_files(&mut state, "ED-00 M1").unwrap();
+
+        assert!(root.join("ED-00").join("M1").join("raw").join("card").join("a.bin").exists());
     }
 
     #[test]

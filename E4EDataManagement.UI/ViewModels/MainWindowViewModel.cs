@@ -157,6 +157,19 @@ public partial class MainWindowViewModel : ViewModelBase
         DataManager.CancelCopy();
     }
 
+    /// <summary>Where the staging pickers open: the folder data was last staged from.</summary>
+    public string StagingSourcePath => _settings.StagingSourcePath;
+
+    /// <summary>Remembers <paramref name="folder"/> as the staging pickers' start folder.</summary>
+    public void RememberStagingSource(string folder)
+    {
+        if (_settings.StagingSourcePath == folder)
+            return;
+        // Saved on its own: SaveSettings would also store an unconfirmed edit of PushPath.
+        _settings.StagingSourcePath = folder;
+        _settings.TrySave(_settingsPath);
+    }
+
     private void SaveSettings()
     {
         _settings.PushPath = PushPath.Trim();
