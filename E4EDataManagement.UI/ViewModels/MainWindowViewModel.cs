@@ -362,7 +362,7 @@ public partial class MainWindowViewModel : ViewModelBase
     public async Task ExecuteAddFilesAsync(
         IEnumerable<string> paths, bool readme, string? destination)
     {
-        StatusText = "Adding files…";
+        StatusText = "Staging…";
         try
         {
             await Task.Run(() => _dm.AddFiles(paths, readme, destination));
@@ -371,7 +371,7 @@ public partial class MainWindowViewModel : ViewModelBase
         }
         catch (E4EException ex)
         {
-            StatusText = $"Add files failed: {ex.Message}";
+            StatusText = $"Staging failed: {ex.Message}";
         }
     }
 }

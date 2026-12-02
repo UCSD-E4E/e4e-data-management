@@ -1226,6 +1226,30 @@ mod tests {
     }
 
     #[test]
+    fn add_directory_via_ffi_stages_every_file_recursively() {
+        let tmp = tempdir().unwrap();
+        unsafe {
+            let dm = setup(&tmp);
+            let card = tmp.path().join("card");
+            std::fs::create_dir_all(card.join("DCIM").join("100GOPRO")).unwrap();
+            std::fs::write(card.join("top.txt"), b"top").unwrap();
+            std::fs::write(card.join("DCIM").join("100GOPRO").join("GX01.MP4"), b"video").unwrap();
+            // Trailing separator, as the GUI's folder entries carry.
+            let dir = format!("{}{}", card.to_str().unwrap(), std::path::MAIN_SEPARATOR);
+            let p = c(&serde_json::to_string(&[dir]).unwrap());
+            assert_eq!(e4e_add_files(dm, p.as_ptr(), 0, c("raw").as_ptr()), 0, "{}", last_error());
+            assert_eq!(e4e_commit(dm, 0), 0, "{}", last_error());
+
+            let ds = dm.as_mut().unwrap().ensure_active_dataset().unwrap();
+            let raw = ds.root.join("ED-00").join("Pass 1").join("raw");
+            assert!(raw.join("top.txt").exists());
+            assert!(raw.join("DCIM").join("100GOPRO").join("GX01.MP4").exists());
+            assert!(!raw.join("card").exists(), "folder name itself is not kept");
+            e4e_dm_free(dm);
+        }
+    }
+
+    #[test]
     fn duplicate_via_ffi_reports_bad_json() {
         let tmp = tempdir().unwrap();
         unsafe {
