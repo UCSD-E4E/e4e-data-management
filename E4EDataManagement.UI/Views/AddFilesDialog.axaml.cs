@@ -6,6 +6,12 @@ namespace E4EDataManagement.UI.Views;
 
 public partial class AddFilesDialog : Window
 {
+    /// <summary>Folder the pickers open in (falls back to the home folder if it is gone).</summary>
+    public string? StartFolder { get; set; }
+
+    /// <summary>Folder to open in next time, set after a local pick; null if nothing local was picked.</summary>
+    public string? LastFolder { get; private set; }
+
     public AddFilesDialog()
     {
         InitializeComponent();
@@ -22,13 +28,18 @@ public partial class AddFilesDialog : Window
         var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
         {
             Title = "Select files to add",
-            AllowMultiple = true
+            AllowMultiple = true,
+            SuggestedStartLocation = await PickerLocations.StartFolderAsync(StorageProvider, LastFolder, StartFolder)
         });
 
         if (DataContext is AddFilesViewModel vm)
         {
             foreach (var file in files)
-                vm.AddFile(file.TryGetLocalPath() ?? file.Path.LocalPath);
+            {
+                var local = file.TryGetLocalPath();
+                vm.AddFile(local ?? file.Path.LocalPath);
+                LastFolder = PickerLocations.FolderToRemember(local, isFolder: false) ?? LastFolder;
+            }
         }
     }
 
@@ -37,16 +48,19 @@ public partial class AddFilesDialog : Window
         var folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
         {
             Title = "Select folders to add",
-            AllowMultiple = true
+            AllowMultiple = true,
+            SuggestedStartLocation = await PickerLocations.StartFolderAsync(StorageProvider, LastFolder, StartFolder)
         });
 
         if (DataContext is AddFilesViewModel vm)
         {
             foreach (var folder in folders)
             {
-                var path = folder.TryGetLocalPath() ?? folder.Path.LocalPath;
+                var local = folder.TryGetLocalPath();
+                var path = local ?? folder.Path.LocalPath;
                 if (!string.IsNullOrEmpty(path))
                     vm.AddFolder(path);
+                LastFolder = PickerLocations.FolderToRemember(local, isFolder: true) ?? LastFolder;
             }
         }
     }

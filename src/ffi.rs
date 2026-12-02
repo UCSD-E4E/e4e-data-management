@@ -1284,9 +1284,9 @@ mod tests {
 
             let ds = dm.as_mut().unwrap().ensure_active_dataset().unwrap();
             let raw = ds.root.join("ED-00").join("Pass 1").join("raw");
-            assert!(raw.join("top.txt").exists());
-            assert!(raw.join("DCIM").join("100GOPRO").join("GX01.MP4").exists());
-            assert!(!raw.join("card").exists(), "folder name itself is not kept");
+            assert!(raw.join("card").join("top.txt").exists());
+            assert!(raw.join("card").join("DCIM").join("100GOPRO").join("GX01.MP4").exists());
+            assert!(!raw.join("top.txt").exists(), "folder name itself is kept");
             e4e_dm_free(dm);
         }
     }

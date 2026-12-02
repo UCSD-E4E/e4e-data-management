@@ -84,6 +84,7 @@ Show the active dataset and mission, along with any staged files.
 e4edm add PATHS... [--readme] [--start START] [--end END] [--destination SUBDIR]
 ```
 Stage one or more files or directories into the active mission. Glob patterns are expanded.
+A directory is staged recursively and keeps its own name: `e4edm add /data/raw` puts the files under `raw/` in the mission. To stage only a directory's contents, use a wildcard (`e4edm add /data/raw/*`).
 
 - `--readme` — stage as a dataset-level readme file (must be `.md` or `.docx`)
 - `--start` / `--end` — only include files with a last-modified time in the given ISO 8601 range
