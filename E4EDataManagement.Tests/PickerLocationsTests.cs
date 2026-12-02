@@ -31,8 +31,21 @@ public class PickerLocationsTests : IDisposable
     public void ResolveStartDirectory_SkipsMissingAndRelative_TakesFirstExisting()
     {
         var missing = Path.Combine(_dir, "unplugged-phone");
-        var result = PickerLocations.ResolveStartDirectory(missing, "relative/dir", $"\"{_dir}\"");
+        var result = PickerLocations.ResolveStartDirectoryExcluding(NoTransient, missing, "relative/dir", $"\"{_dir}\"");
         Assert.Equal(_dir, result);
+    }
+
+    [Fact]
+    public void ResolveStartDirectory_SkipsSavedCacheFolder()
+    {
+        // An older build saved Windows' INetCache copy folder as the staging folder.
+        var cache = Path.Combine(_dir, "INetCache");
+        var saved = Path.Combine(cache, "IE", "Q1L5GS9R");
+        var local = Path.Combine(_dir, "RTC360");
+        Directory.CreateDirectory(saved);
+        Directory.CreateDirectory(local);
+        Assert.Equal(local, PickerLocations.ResolveStartDirectoryExcluding(new[] { cache }, saved, local));
+        Assert.Equal(Home, PickerLocations.ResolveStartDirectoryExcluding(new[] { cache }, saved));
     }
 
     [Fact]

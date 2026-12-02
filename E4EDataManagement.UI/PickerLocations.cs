@@ -13,17 +13,25 @@ namespace E4EDataManagement.UI;
 public static class PickerLocations
 {
     /// <summary>
-    /// The first candidate that is an existing, fully qualified local directory; otherwise the
-    /// user's home folder.
+    /// The first candidate that is an existing, fully qualified local directory outside the
+    /// temporary folders (see <see cref="TransientRoots"/>); otherwise the user's home folder.
+    /// Temporary folders are skipped here too, not only when remembering, so a cache folder
+    /// saved by an older build is not reopened.
     /// </summary>
-    public static string ResolveStartDirectory(params string?[] candidates)
+    public static string ResolveStartDirectory(params string?[] candidates) =>
+        ResolveStartDirectoryExcluding(TransientRoots(), candidates);
+
+    /// <summary><see cref="ResolveStartDirectory(string?[])"/> with the temporary roots given.</summary>
+    public static string ResolveStartDirectoryExcluding(IEnumerable<string> transientRoots, params string?[] candidates)
     {
+        var roots = transientRoots.ToList();
         foreach (var candidate in candidates)
         {
             if (string.IsNullOrWhiteSpace(candidate))
                 continue;
             var path = candidate.Trim().Trim('"').Trim();
-            if (path.Length > 0 && Path.IsPathFullyQualified(path) && Directory.Exists(path))
+            if (path.Length > 0 && Path.IsPathFullyQualified(path) && Directory.Exists(path)
+                && !roots.Any(root => IsUnder(path, root)))
                 return path;
         }
         return Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
