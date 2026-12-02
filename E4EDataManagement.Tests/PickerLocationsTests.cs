@@ -15,6 +15,9 @@ public class PickerLocationsTests : IDisposable
             Directory.Delete(_dir, recursive: true);
     }
 
+    // The fixtures live under the temp folder, which is itself a transient root.
+    private static readonly string[] NoTransient = Array.Empty<string>();
+
     private static string Home => Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
 
     [Fact]
@@ -42,21 +45,46 @@ public class PickerLocationsTests : IDisposable
     public void FolderToRemember_File_IsItsFolder()
     {
         var file = Path.Combine(_dir, "job.fafx");
-        Assert.Equal(_dir, PickerLocations.FolderToRemember(file, isFolder: false));
+        Assert.Equal(_dir, PickerLocations.FolderToRemember(file, isFolder: false, NoTransient));
     }
 
     [Fact]
     public void FolderToRemember_Folder_IsItsParent_EvenWithTrailingSeparator()
     {
         var folder = Path.Combine(_dir, "RTC360Job") + Path.DirectorySeparatorChar;
-        Assert.Equal(_dir, PickerLocations.FolderToRemember(folder, isFolder: true));
+        Assert.Equal(_dir, PickerLocations.FolderToRemember(folder, isFolder: true, NoTransient));
     }
 
     [Fact]
     public void FolderToRemember_RootFolder_IsTheRoot()
     {
         var root = Path.GetPathRoot(_dir)!;
-        Assert.Equal(root, PickerLocations.FolderToRemember(root, isFolder: true));
+        Assert.Equal(root, PickerLocations.FolderToRemember(root, isFolder: true, NoTransient));
+    }
+
+    [Fact]
+    public void FolderToRemember_TemporaryCopy_IsNull()
+    {
+        // Windows hands over a file picked on a phone as a copy in INetCache.
+        var cache = Path.Combine(_dir, "INetCache");
+        var copy = Path.Combine(cache, "IE", "Q1L5GS9R", "job.fafx");
+        Assert.Null(PickerLocations.FolderToRemember(copy, isFolder: false, new[] { cache }));
+    }
+
+    [Fact]
+    public void FolderToRemember_SiblingOfTransientRoot_IsRemembered()
+    {
+        var cache = Path.Combine(_dir, "INetCache");
+        var file = Path.Combine(_dir, "INetCacheNot", "job.fafx");
+        Assert.Equal(Path.Combine(_dir, "INetCacheNot"),
+            PickerLocations.FolderToRemember(file, isFolder: false, new[] { cache }));
+    }
+
+    [Fact]
+    public void FolderToRemember_UnderSystemTemp_IsNull()
+    {
+        var file = Path.Combine(Path.GetTempPath(), "e4edm-copy", "job.csv");
+        Assert.Null(PickerLocations.FolderToRemember(file, isFolder: false));
     }
 
     [Theory]
