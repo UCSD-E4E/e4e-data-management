@@ -1036,6 +1036,48 @@ pub unsafe extern "C" fn e4e_remove_mission(
     0
 }
 
+/// Unstage every staged file of the active mission (the CLI's `reset`).  Staged dataset-level
+/// files such as the README stay staged, and nothing is deleted from disk.  Does nothing when
+/// no mission is active.
+///
+/// # Safety
+/// `dm` must be a valid non-null pointer.
+#[no_mangle]
+pub unsafe extern "C" fn e4e_reset(dm: *mut FfiDataManager) -> i32 {
+    let dm = &mut *dm;
+
+    let mission_name = match dm.active_mission_name.clone().filter(|s| !s.is_empty()) {
+        Some(n) => n,
+        None => return 0,
+    };
+
+    let ds = match dm.ensure_active_dataset() {
+        Ok(ds) => ds,
+        Err(e) => { set_last_error(&e.to_string()); return -1; }
+    };
+    if let Some(mission) = ds.missions.iter_mut().find(|m| m.record.name == mission_name) {
+        mission.staged_files.clear();
+    }
+    let root = ds.root.clone();
+
+    let db = match DatasetDb::open(&root) {
+        Ok(db) => db,
+        Err(e) => { set_last_error(&e.to_string()); return -1; }
+    };
+    if let Err(e) = db.clear_mission_staged_files(&mission_name) {
+        set_last_error(&e.to_string());
+        return -1;
+    }
+
+    dm.sync_active_dataset_info();
+    if let Err(e) = dm.inner.save() {
+        set_last_error(&e.to_string());
+        return -1;
+    }
+
+    0
+}
+
 /// Prune pushed or missing datasets. Returns a JSON array of removed dataset names.
 /// On success, writes to `*out` and returns 0.
 ///
@@ -1245,6 +1287,39 @@ mod tests {
             assert!(raw.join("top.txt").exists());
             assert!(raw.join("DCIM").join("100GOPRO").join("GX01.MP4").exists());
             assert!(!raw.join("card").exists(), "folder name itself is not kept");
+            e4e_dm_free(dm);
+        }
+    }
+
+    #[test]
+    fn reset_via_ffi_unstages_active_mission_and_keeps_readme() {
+        let tmp = tempdir().unwrap();
+        unsafe {
+            let dm = setup(&tmp);
+            let extra = tmp.path().join("wrong.bin");
+            let readme = tmp.path().join("README.md");
+            std::fs::write(&extra, b"wrong").unwrap();
+            std::fs::write(&readme, b"# VZ").unwrap();
+            let p = c(&serde_json::to_string(&[extra.to_str().unwrap()]).unwrap());
+            assert_eq!(e4e_add_files(dm, p.as_ptr(), 0, std::ptr::null()), 0, "{}", last_error());
+            let r = c(&serde_json::to_string(&[readme.to_str().unwrap()]).unwrap());
+            assert_eq!(e4e_add_files(dm, r.as_ptr(), 1, std::ptr::null()), 0, "{}", last_error());
+
+            assert_eq!(e4e_reset(dm), 0, "{}", last_error());
+
+            // Unstaged on disk too: a fresh load sees nothing staged in the mission.
+            let root = dm.as_mut().unwrap().ensure_active_dataset().unwrap().root.clone();
+            let state = dataset::load_dataset_state(&root).unwrap();
+            assert!(state.missions.iter().all(|m| m.staged_files.is_empty()));
+            assert!(extra.exists(), "source files are left alone");
+
+            let mut out: *mut c_char = std::ptr::null_mut();
+            assert_eq!(e4e_commit_all_with_progress(dm, &mut out, None), 0, "{}", last_error());
+            let json: serde_json::Value =
+                serde_json::from_str(CStr::from_ptr(out).to_str().unwrap()).unwrap();
+            e4e_string_free(out);
+            assert_eq!(json["mission_files"], 0);
+            assert_eq!(json["dataset_files"], 1, "README stays staged");
             e4e_dm_free(dm);
         }
     }

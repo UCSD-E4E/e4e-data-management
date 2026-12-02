@@ -40,6 +40,7 @@ public partial class MainWindowViewModel : ViewModelBase
     [NotifyCanExecuteChangedFor(nameof(ValidateCommand))]
     [NotifyCanExecuteChangedFor(nameof(CommitCommand))]
     [NotifyCanExecuteChangedFor(nameof(PruneCommand))]
+    [NotifyCanExecuteChangedFor(nameof(ClearStagedCommand))]
     [NotifyCanExecuteChangedFor(nameof(ActivateDatasetCommand))]
     [NotifyCanExecuteChangedFor(nameof(ActivateMissionCommand))]
     [NotifyPropertyChangedFor(nameof(CanCreateDataset))]
@@ -226,6 +227,7 @@ public partial class MainWindowViewModel : ViewModelBase
             OnPropertyChanged(nameof(CanCreateMission));
             OnPropertyChanged(nameof(CanStageData));
             CommitCommand.NotifyCanExecuteChanged();
+            ClearStagedCommand.NotifyCanExecuteChanged();
         }
         catch (E4EException ex)
         {
@@ -443,6 +445,37 @@ public partial class MainWindowViewModel : ViewModelBase
     {
         SelectedMission = null;
         ActivateDatasetCommand.NotifyCanExecuteChanged();
+    }
+
+    /// <summary>The active mission of the active dataset, if any.</summary>
+    private MissionViewModel? ActiveMissionViewModel =>
+        Datasets.FirstOrDefault(d => d.IsActive)?.Missions.FirstOrDefault(m => m.IsActive);
+
+    private bool CanClearStaged() =>
+        !IsOperationRunning && ActiveMissionViewModel is { StagedFiles: > 0 };
+
+    /// <summary>
+    /// Unstage everything staged in the active mission.  A staged README stays staged; no file
+    /// is deleted.
+    /// </summary>
+    [RelayCommand(CanExecute = nameof(CanClearStaged))]
+    private void ClearStaged()
+    {
+        var mission = ActiveMissionViewModel;
+        if (mission is null)
+            return;
+        var count = mission.StagedFiles;
+        var name = mission.Name;
+        try
+        {
+            _dm.ClearStaged();
+            Refresh();
+            StatusText = $"Unstaged {count} file(s) from mission {name}.";
+        }
+        catch (E4EException ex)
+        {
+            StatusText = $"Clear staged failed: {ex.Message}";
+        }
     }
 
     private bool CanPrune() => !IsOperationRunning;

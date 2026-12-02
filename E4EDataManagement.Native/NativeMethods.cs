@@ -158,6 +158,9 @@ internal static class NativeMethods
         [MarshalAs(UnmanagedType.LPUTF8Str)] string dataset,
         [MarshalAs(UnmanagedType.LPUTF8Str)] string mission);
 
+    [DllImport(LibName, EntryPoint = "e4e_reset")]
+    internal static extern int e4e_reset(IntPtr dm);
+
     [DllImport(LibName, EntryPoint = "e4e_prune")]
     internal static extern int e4e_prune(IntPtr dm, out IntPtr @out);
 }

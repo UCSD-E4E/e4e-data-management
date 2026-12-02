@@ -37,6 +37,12 @@
                 <Button Content="Commit"
                         Command="{Binding CommitCommand}"
                         ToolTip.Tip="Copy all staged files (and a staged README) into the dataset and verify them"
+                        Margin="0,0,4,0" />
+
+                <Button Content="Clear Staged"
+                        Command="{Binding ClearStagedCommand}"
+                        ToolTip.ShowOnDisabled="True"
+                        ToolTip.Tip="Unstage every file staged in the active mission. A staged README stays staged; no files are deleted."
                         Margin="0,0,16,0" />
 
                 <Button Content="Refresh"

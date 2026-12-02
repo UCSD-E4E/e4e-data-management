@@ -306,6 +306,16 @@ public sealed class DataManager : IDisposable
     }
 
     /// <summary>
+    /// Unstages every staged file of the active mission (the CLI's <c>reset</c>).  A staged
+    /// README stays staged and no file is deleted.  Does nothing when no mission is active.
+    /// </summary>
+    public void ClearStaged()
+    {
+        ThrowIfDisposed();
+        Check(NativeMethods.e4e_reset(_handle));
+    }
+
+    /// <summary>
     /// Prunes pushed and missing datasets from the manager.
     /// Returns the list of dataset names that were removed.
     /// </summary>
