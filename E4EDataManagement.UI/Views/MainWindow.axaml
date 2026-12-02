@@ -55,11 +55,13 @@
                 <StackPanel Orientation="Horizontal" Margin="0,0,16,0">
                     <TextBlock Text="Push to:" VerticalAlignment="Center" Margin="0,0,4,0" />
                     <TextBox Text="{Binding PushPath}"
+                             IsReadOnly="{Binding IsPushing}"
                              Watermark="NAS deployments folder…"
                              Width="220"
                              Margin="0,0,2,0" />
                     <Button Content="…"
                             Name="BrowsePushButton"
+                            IsEnabled="{Binding CanEditPushPath}"
                             ToolTip.Tip="Choose the push destination folder"
                             Margin="0,0,4,0" />
                     <Button Content="Push"
@@ -71,12 +73,14 @@
                 <StackPanel Orientation="Horizontal">
                     <TextBlock Text="Duplicate to:" VerticalAlignment="Center" Margin="0,0,4,0" />
                     <TextBox Text="{Binding DuplicatePaths}"
+                             IsReadOnly="{Binding IsDuplicating}"
                              Watermark="Drives, e.g. E:\; F:\"
                              Width="220"
                              Margin="0,0,2,0"
                              ToolTip.Tip="One or more drives or folders separated by ';'. The dataset is copied into a folder with its own name on each." />
                     <Button Content="…"
                             Name="BrowseDuplicateButton"
+                            IsEnabled="{Binding CanEditDuplicatePaths}"
                             ToolTip.Tip="Add a duplicate destination folder"
                             Margin="0,0,4,0" />
                     <Button Content="Duplicate"

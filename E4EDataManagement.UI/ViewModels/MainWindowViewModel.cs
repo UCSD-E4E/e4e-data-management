@@ -39,6 +39,16 @@ public partial class MainWindowViewModel : ViewModelBase
     [NotifyPropertyChangedFor(nameof(CanCreateMission))]
     [NotifyPropertyChangedFor(nameof(CanStageData))]
     private bool _isOperationRunning;
+    /// <summary>A push is running: its destination is locked.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanEditPushPath))]
+    private bool _isPushing;
+
+    /// <summary>A duplicate is running: its destinations are locked.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanEditDuplicatePaths))]
+    private bool _isDuplicating;
+
     [ObservableProperty] private double _operationProgress;
     [ObservableProperty] private string _progressText = string.Empty;
 
@@ -147,6 +157,12 @@ public partial class MainWindowViewModel : ViewModelBase
     // A commit, push, duplicate or validate reads the dataset in the background; creating a
     // dataset or mission, staging or pruning meanwhile would change it underneath that copy.
 
+    /// <summary>The push destination can be changed: no push is running.</summary>
+    public bool CanEditPushPath => !IsPushing;
+
+    /// <summary>The duplicate destinations can be changed: no duplicate is running.</summary>
+    public bool CanEditDuplicatePaths => !IsDuplicating;
+
     /// <summary>New Dataset is allowed: no operation is running.</summary>
     public bool CanCreateDataset => !IsOperationRunning;
 
@@ -245,6 +261,7 @@ public partial class MainWindowViewModel : ViewModelBase
         }
 
         StatusText = $"Pushing to {path}…";
+        IsPushing = true;
         try
         {
             await RunWithProgressAsync("Pushing", progress =>
@@ -259,6 +276,10 @@ public partial class MainWindowViewModel : ViewModelBase
         catch (E4EException ex)
         {
             StatusText = $"Push failed: {ex.Message}";
+        }
+        finally
+        {
+            IsPushing = false;
         }
     }
 
@@ -282,6 +303,7 @@ public partial class MainWindowViewModel : ViewModelBase
         var list = string.Join(", ", roots);
         StatusText = $"Duplicating to {list}…";
         var sw = Stopwatch.StartNew();
+        IsDuplicating = true;
         try
         {
             await RunWithProgressAsync("Duplicating", progress =>
@@ -295,6 +317,10 @@ public partial class MainWindowViewModel : ViewModelBase
         catch (E4EException ex)
         {
             StatusText = $"Duplicate failed: {ex.Message}";
+        }
+        finally
+        {
+            IsDuplicating = false;
         }
     }
 
