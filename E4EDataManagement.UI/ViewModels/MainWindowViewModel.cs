@@ -18,6 +18,11 @@ public partial class MainWindowViewModel : ViewModelBase
 
     [ObservableProperty] private ObservableCollection<DatasetViewModel> _datasets = new();
     [ObservableProperty] private DatasetViewModel? _selectedDataset;
+
+    /// <summary>The mission selected in the missions table of <see cref="SelectedDataset"/>.</summary>
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(ActivateMissionCommand))]
+    private MissionViewModel? _selectedMission;
     [ObservableProperty] private string _statusText = "Ready";
     [ObservableProperty] private string _validationOutput = string.Empty;
     [ObservableProperty]
@@ -35,6 +40,8 @@ public partial class MainWindowViewModel : ViewModelBase
     [NotifyCanExecuteChangedFor(nameof(ValidateCommand))]
     [NotifyCanExecuteChangedFor(nameof(CommitCommand))]
     [NotifyCanExecuteChangedFor(nameof(PruneCommand))]
+    [NotifyCanExecuteChangedFor(nameof(ActivateDatasetCommand))]
+    [NotifyCanExecuteChangedFor(nameof(ActivateMissionCommand))]
     [NotifyPropertyChangedFor(nameof(CanCreateDataset))]
     [NotifyPropertyChangedFor(nameof(CanCreateMission))]
     [NotifyPropertyChangedFor(nameof(CanStageData))]
@@ -375,6 +382,67 @@ public partial class MainWindowViewModel : ViewModelBase
             ValidationOutput = $"Validation error: {ex.Message}";
             StatusText = $"Validation error: {ex.Message}";
         }
+    }
+
+    // Switching the active dataset or mission is blocked while an operation runs: commit, push,
+    // duplicate and validate all work on the active dataset.
+
+    private bool CanActivateDataset(DatasetViewModel? dataset) =>
+        dataset is not null && !dataset.IsActive && !IsOperationRunning;
+
+    /// <summary>
+    /// Make <paramref name="dataset"/> the active dataset.  As in the CLI, no mission is active
+    /// afterwards: choose one with <see cref="ActivateMissionCommand"/>.
+    /// </summary>
+    [RelayCommand(CanExecute = nameof(CanActivateDataset))]
+    private void ActivateDataset(DatasetViewModel? dataset)
+    {
+        if (dataset is null || !CanActivateDataset(dataset))
+            return;
+        try
+        {
+            _dm.Activate(dataset.Name);
+            Refresh();
+            StatusText = $"Dataset {dataset.Name} is active. Choose its active mission before staging.";
+        }
+        catch (E4EException ex)
+        {
+            StatusText = $"Activate dataset failed: {ex.Message}";
+        }
+        ActivateDatasetCommand.NotifyCanExecuteChanged();
+    }
+
+    private bool CanActivateMission(MissionViewModel? mission) =>
+        mission is not null && !mission.IsActive && SelectedDataset is not null && !IsOperationRunning;
+
+    /// <summary>
+    /// Make <paramref name="mission"/> of <see cref="SelectedDataset"/> the active mission; its
+    /// dataset becomes the active dataset too.
+    /// </summary>
+    [RelayCommand(CanExecute = nameof(CanActivateMission))]
+    private void ActivateMission(MissionViewModel? mission)
+    {
+        var dataset = SelectedDataset;
+        if (mission is null || dataset is null || !CanActivateMission(mission))
+            return;
+        try
+        {
+            _dm.Activate(dataset.Name, mission.Name);
+            Refresh();
+            StatusText = $"Mission {mission.Name} in {dataset.Name} is active.";
+        }
+        catch (E4EException ex)
+        {
+            StatusText = $"Activate mission failed: {ex.Message}";
+        }
+        ActivateDatasetCommand.NotifyCanExecuteChanged();
+        ActivateMissionCommand.NotifyCanExecuteChanged();
+    }
+
+    partial void OnSelectedDatasetChanged(DatasetViewModel? value)
+    {
+        SelectedMission = null;
+        ActivateDatasetCommand.NotifyCanExecuteChanged();
     }
 
     private bool CanPrune() => !IsOperationRunning;

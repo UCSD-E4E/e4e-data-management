@@ -123,11 +123,18 @@
                 BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}"
                 BorderThickness="0,0,1,0">
             <DockPanel>
-                <TextBlock DockPanel.Dock="Top"
-                           Text="Datasets"
-                           FontWeight="SemiBold"
-                           Margin="8,6,8,4" />
-                <ListBox ItemsSource="{Binding Datasets}"
+                <DockPanel DockPanel.Dock="Top" Margin="8,6,8,4">
+                    <Button DockPanel.Dock="Right"
+                            Content="Set Active"
+                            Command="{Binding ActivateDatasetCommand}"
+                            CommandParameter="{Binding SelectedDataset}"
+                            ToolTip.Tip="Make the selected dataset active (or double-click it). No mission is active afterwards." />
+                    <TextBlock Text="Datasets"
+                               FontWeight="SemiBold"
+                               VerticalAlignment="Center" />
+                </DockPanel>
+                <ListBox Name="DatasetList"
+                         ItemsSource="{Binding Datasets}"
                          SelectedItem="{Binding SelectedDataset}">
                     <ListBox.ItemTemplate>
                         <DataTemplate x:DataType="vm:DatasetViewModel">
@@ -186,12 +193,20 @@
                     </StackPanel>
 
                     <!-- Missions table -->
-                    <TextBlock Text="Missions"
-                               FontSize="14"
-                               FontWeight="SemiBold"
-                               Margin="0,12,0,4" />
+                    <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,12,0,4">
+                        <TextBlock Text="Missions"
+                                   FontSize="14"
+                                   FontWeight="SemiBold"
+                                   VerticalAlignment="Center" />
+                        <Button Content="Set Active Mission"
+                                Command="{Binding ActivateMissionCommand}"
+                                CommandParameter="{Binding SelectedMission}"
+                                ToolTip.Tip="Make the selected mission (and its dataset) active, or double-click it" />
+                    </StackPanel>
 
-                    <DataGrid ItemsSource="{Binding SelectedDataset.Missions}"
+                    <DataGrid Name="MissionGrid"
+                              ItemsSource="{Binding SelectedDataset.Missions}"
+                              SelectedItem="{Binding SelectedMission}"
                               AutoGenerateColumns="False"
                               IsReadOnly="True"
                               GridLinesVisibility="Horizontal"
@@ -199,6 +214,18 @@
                               CanUserSortColumns="True"
                               MinHeight="120">
                         <DataGrid.Columns>
+                            <DataGridTemplateColumn Header="Active" Width="Auto">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate x:DataType="vm:MissionViewModel">
+                                        <TextBlock Text="●"
+                                                   Foreground="DodgerBlue"
+                                                   HorizontalAlignment="Center"
+                                                   VerticalAlignment="Center"
+                                                   IsVisible="{Binding IsActive}"
+                                                   ToolTip.Tip="Active mission" />
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
                             <DataGridTextColumn Header="Name"
                                                Binding="{Binding Name}"
                                                Width="180" />
