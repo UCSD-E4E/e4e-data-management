@@ -72,12 +72,16 @@ public class GuiSettingsTests : IDisposable
     public void SaveThenLoad_RoundTrips_AndCreatesDirectory()
     {
         var path = Path.Combine(_dir, "nested", GuiSettings.FileName);
-        var s = new GuiSettings { PushPath = "\\\\nas\\deployments", DuplicatePaths = "E:\\; F:\\" };
+        var s = new GuiSettings
+        {
+            PushPath = "\\\\nas\\deployments", DuplicatePaths = "E:\\; F:\\", StagingSourcePath = "D:\\DCIM"
+        };
         Assert.True(s.TrySave(path));
 
         var loaded = GuiSettings.Load(path);
         Assert.Equal("\\\\nas\\deployments", loaded.PushPath);
         Assert.Equal("E:\\; F:\\", loaded.DuplicatePaths);
+        Assert.Equal("D:\\DCIM", loaded.StagingSourcePath);
         Assert.False(File.Exists(path + ".tmp"));
     }
 
