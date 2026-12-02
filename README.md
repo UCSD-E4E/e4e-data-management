@@ -83,8 +83,11 @@ e4edm add /path/to/video.mp4
 # Multiple files or wildcards
 e4edm add /data/raw/*.jpg
 
-# Entire directory
+# Entire directory: the folder itself is kept (mission/raw/...)
 e4edm add /data/raw/
+
+# Only a directory's contents
+e4edm add /data/raw/*
 
 # Time-filtered files
 e4edm add --start 2024-03-15T09:00 --end 2024-03-15T10:00 /data/raw/
@@ -145,7 +148,7 @@ Launch `E4EDataManagement` to open the GUI. It shares the same configuration dir
 |---|---|
 | **New Dataset** | Opens a form to create a new dataset (date, project, location, directory) |
 | **New Mission** | Opens a form to create a mission in the active dataset (enabled when a dataset is active) |
-| **Stage Data** | Opens a dialog to pick files and/or folders (added recursively) to stage into the active mission (enabled when a mission is active) |
+| **Stage Data** | Opens a dialog to pick files and/or folders to stage into the active mission (enabled when a mission is active). Folders are added recursively and keep their own name: a folder `y` lands in the mission as `y/` |
 | **Commit** | Copies all staged files (missions and README) into the dataset and verifies them; failed files stay staged for a retry |
 | **Refresh** | Reloads dataset and mission state from disk |
 | **Validate** | Runs validation on the active dataset and displays any failures |

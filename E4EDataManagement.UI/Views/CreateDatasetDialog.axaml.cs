@@ -22,7 +22,9 @@ public partial class CreateDatasetDialog : Window
         var folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
         {
             Title = "Select dataset root directory",
-            AllowMultiple = false
+            AllowMultiple = false,
+            SuggestedStartLocation = await PickerLocations.StartFolderAsync(
+                StorageProvider, (DataContext as CreateDatasetViewModel)?.Directory)
         });
 
         if (folders.Count > 0 && DataContext is CreateDatasetViewModel vm)

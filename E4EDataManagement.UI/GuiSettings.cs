@@ -3,7 +3,7 @@ using System.Text.Json;
 namespace E4EDataManagement.UI;
 
 /// <summary>
-/// GUI-only preferences (last-used push and duplicate destinations), stored as JSON next to
+/// GUI-only preferences (last-used push and duplicate destinations and staging source), stored as JSON next to
 /// the shared CLI/GUI configuration.  A missing or unreadable file yields defaults.
 /// </summary>
 public sealed class GuiSettings
@@ -14,6 +14,9 @@ public sealed class GuiSettings
 
     public string PushPath { get; set; } = string.Empty;
     public string DuplicatePaths { get; set; } = string.Empty;
+
+    /// <summary>Folder the staging pickers open in: where data was last staged from.</summary>
+    public string StagingSourcePath { get; set; } = string.Empty;
 
     public static GuiSettings Load(string path)
     {
