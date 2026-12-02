@@ -21,21 +21,28 @@
 
                 <Button Content="New Dataset"
                         Name="NewDatasetButton"
+                        IsEnabled="{Binding CanCreateDataset}"
                         Margin="0,0,4,0" />
 
                 <Button Content="New Mission"
                         Name="NewMissionButton"
-                        IsEnabled="{Binding HasActiveDataset}"
+                        IsEnabled="{Binding CanCreateMission}"
                         Margin="0,0,4,0" />
 
                 <Button Content="Stage Data"
                         Name="AddFilesButton"
-                        IsEnabled="{Binding HasActiveMission}"
+                        IsEnabled="{Binding CanStageData}"
                         Margin="0,0,4,0" />
 
                 <Button Content="Commit"
                         Command="{Binding CommitCommand}"
                         ToolTip.Tip="Copy all staged files (and a staged README) into the dataset and verify them"
+                        Margin="0,0,4,0" />
+
+                <Button Content="Clear Staged"
+                        Command="{Binding ClearStagedCommand}"
+                        ToolTip.ShowOnDisabled="True"
+                        ToolTip.Tip="Unstage every file staged in the active mission. A staged README stays staged; no files are deleted."
                         Margin="0,0,16,0" />
 
                 <Button Content="Refresh"
@@ -54,33 +61,51 @@
                 <StackPanel Orientation="Horizontal" Margin="0,0,16,0">
                     <TextBlock Text="Push to:" VerticalAlignment="Center" Margin="0,0,4,0" />
                     <TextBox Text="{Binding PushPath}"
+                             IsReadOnly="{Binding IsPushing}"
                              Watermark="NAS deployments folder…"
                              Width="220"
                              Margin="0,0,2,0" />
                     <Button Content="…"
                             Name="BrowsePushButton"
+                            IsEnabled="{Binding CanEditPushPath}"
                             ToolTip.Tip="Choose the push destination folder"
                             Margin="0,0,4,0" />
                     <Button Content="Push"
                             Command="{Binding PushCommand}"
-                            ToolTip.Tip="Final copy to the NAS: requires a README and marks the dataset pushed" />
+                            ToolTip.ShowOnDisabled="True"
+                            ToolTip.Tip="Final copy to the NAS: requires a README and a passing Validate since the last change, and marks the dataset pushed" />
                 </StackPanel>
 
                 <!-- Duplicate controls (repeatable backup copies, e.g. field drives) -->
                 <StackPanel Orientation="Horizontal">
                     <TextBlock Text="Duplicate to:" VerticalAlignment="Center" Margin="0,0,4,0" />
                     <TextBox Text="{Binding DuplicatePaths}"
+                             IsReadOnly="{Binding IsDuplicating}"
                              Watermark="Drives, e.g. E:\; F:\"
                              Width="220"
                              Margin="0,0,2,0"
                              ToolTip.Tip="One or more drives or folders separated by ';'. The dataset is copied into a folder with its own name on each." />
                     <Button Content="…"
                             Name="BrowseDuplicateButton"
+                            IsEnabled="{Binding CanEditDuplicatePaths}"
                             ToolTip.Tip="Add a duplicate destination folder"
                             Margin="0,0,4,0" />
                     <Button Content="Duplicate"
                             Command="{Binding DuplicateCommand}"
                             ToolTip.Tip="Backup copy to every destination; can be repeated and does not mark the dataset pushed" />
+                </StackPanel>
+
+                <!-- Copy parallelism for push and duplicate -->
+                <StackPanel Orientation="Horizontal" Margin="16,0,0,0"
+                            ToolTip.Tip="Files copied at once per destination by Push and Duplicate. 0 = one per CPU core (fast on SSDs). Use 1 or 2 for hard drives.">
+                    <TextBlock Text="Parallel copies:" VerticalAlignment="Center" Margin="0,0,4,0" />
+                    <NumericUpDown Value="{Binding CopyJobs}"
+                                   IsEnabled="{Binding IsIdle}"
+                                   Minimum="0"
+                                   Maximum="64"
+                                   Increment="1"
+                                   FormatString="0"
+                                   Width="110" />
                 </StackPanel>
 
             </WrapPanel>
@@ -91,15 +116,24 @@
                 IsVisible="{Binding IsOperationRunning}"
                 Background="{DynamicResource SystemControlBackgroundChromeLowBrush}"
                 Padding="8,4">
-            <StackPanel Spacing="2">
-                <TextBlock Text="{Binding ProgressText}"
-                           FontSize="11"
-                           Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
-                <ProgressBar Value="{Binding OperationProgress}"
-                             Minimum="0"
-                             Maximum="100"
-                             Height="6" />
-            </StackPanel>
+            <DockPanel>
+                <Button DockPanel.Dock="Right"
+                        Content="Cancel"
+                        Command="{Binding CancelCommand}"
+                        IsVisible="{Binding IsCancellable}"
+                        VerticalAlignment="Center"
+                        Margin="8,0,0,0"
+                        ToolTip.Tip="Stop the push or duplicate. Files already copied are kept, so running it again resumes." />
+                <StackPanel Spacing="2">
+                    <TextBlock Text="{Binding ProgressText}"
+                               FontSize="11"
+                               Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
+                    <ProgressBar Value="{Binding OperationProgress}"
+                                 Minimum="0"
+                                 Maximum="100"
+                                 Height="6" />
+                </StackPanel>
+            </DockPanel>
         </Border>
 
         <!-- ── Status bar (bottom) ───────────────────────────────────── -->
@@ -117,11 +151,18 @@
                 BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}"
                 BorderThickness="0,0,1,0">
             <DockPanel>
-                <TextBlock DockPanel.Dock="Top"
-                           Text="Datasets"
-                           FontWeight="SemiBold"
-                           Margin="8,6,8,4" />
-                <ListBox ItemsSource="{Binding Datasets}"
+                <DockPanel DockPanel.Dock="Top" Margin="8,6,8,4">
+                    <Button DockPanel.Dock="Right"
+                            Content="Set Active"
+                            Command="{Binding ActivateDatasetCommand}"
+                            CommandParameter="{Binding SelectedDataset}"
+                            ToolTip.Tip="Make the selected dataset active (or double-click it). No mission is active afterwards." />
+                    <TextBlock Text="Datasets"
+                               FontWeight="SemiBold"
+                               VerticalAlignment="Center" />
+                </DockPanel>
+                <ListBox Name="DatasetList"
+                         ItemsSource="{Binding Datasets}"
                          SelectedItem="{Binding SelectedDataset}">
                     <ListBox.ItemTemplate>
                         <DataTemplate x:DataType="vm:DatasetViewModel">
@@ -180,12 +221,20 @@
                     </StackPanel>
 
                     <!-- Missions table -->
-                    <TextBlock Text="Missions"
-                               FontSize="14"
-                               FontWeight="SemiBold"
-                               Margin="0,12,0,4" />
+                    <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,12,0,4">
+                        <TextBlock Text="Missions"
+                                   FontSize="14"
+                                   FontWeight="SemiBold"
+                                   VerticalAlignment="Center" />
+                        <Button Content="Set Active Mission"
+                                Command="{Binding ActivateMissionCommand}"
+                                CommandParameter="{Binding SelectedMission}"
+                                ToolTip.Tip="Make the selected mission (and its dataset) active, or double-click it" />
+                    </StackPanel>
 
-                    <DataGrid ItemsSource="{Binding SelectedDataset.Missions}"
+                    <DataGrid Name="MissionGrid"
+                              ItemsSource="{Binding SelectedDataset.Missions}"
+                              SelectedItem="{Binding SelectedMission}"
                               AutoGenerateColumns="False"
                               IsReadOnly="True"
                               GridLinesVisibility="Horizontal"
@@ -193,6 +242,18 @@
                               CanUserSortColumns="True"
                               MinHeight="120">
                         <DataGrid.Columns>
+                            <DataGridTemplateColumn Header="Active" Width="Auto">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate x:DataType="vm:MissionViewModel">
+                                        <TextBlock Text="●"
+                                                   Foreground="DodgerBlue"
+                                                   HorizontalAlignment="Center"
+                                                   VerticalAlignment="Center"
+                                                   IsVisible="{Binding IsActive}"
+                                                   ToolTip.Tip="Active mission" />
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
                             <DataGridTextColumn Header="Name"
                                                Binding="{Binding Name}"
                                                Width="180" />

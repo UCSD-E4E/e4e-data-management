@@ -22,6 +22,14 @@ public partial class DatasetViewModel : ViewModelBase
 
         foreach (var m in info.Missions)
             Missions.Add(new MissionViewModel(m));
+        MarkActiveMission();
+    }
+
+    /// <summary>Flags the mission named by <see cref="ActiveMission"/> (if this dataset is active).</summary>
+    private void MarkActiveMission()
+    {
+        foreach (var m in Missions)
+            m.IsActive = IsActive && m.Name == ActiveMission;
     }
 
     /// <summary>Refreshes all observable properties and mission list from updated info.</summary>
@@ -66,5 +74,6 @@ public partial class DatasetViewModel : ViewModelBase
                     Missions.Add(new MissionViewModel(mInfo));
             }
         }
+        MarkActiveMission();
     }
 }
