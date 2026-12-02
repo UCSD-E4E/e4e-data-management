@@ -1065,6 +1065,11 @@ pub fn create_zip(state: &DatasetState, zip_path: &Path) -> Result<()> {
 
 /// Parse the date part from an ISO 8601 datetime string.
 /// Returns a "YYYY-MM-DD" string (date portion only).
+///
+/// The date is taken as written, in the timestamp's own offset, with no conversion: day 0 (a
+/// naive date) is read in that same offset, so the expedition day is the mission's local
+/// calendar day.  This holds across a daylight-saving change or a timezone boundary, as long as
+/// the timestamp carries the local offset; a UTC ("Z") timestamp yields the UTC day.
 pub fn parse_date_from_iso(iso: &str) -> Result<String> {
     // ISO strings may be "2023-03-02T19:38:00-08:00" or just "2023-03-02"
     let date_part = iso.split('T').next().unwrap_or(iso);
@@ -1221,6 +1226,28 @@ mod tests {
         let record = add_mission(&mut state, &meta("2023-03-03T08:00:00+00:00", "M2")).unwrap();
         assert_eq!(record.name, "ED-01 M2");
         assert!(root.join("ED-01").join("M2").exists());
+    }
+
+    #[test]
+    fn add_mission_uses_local_date_of_timestamp_offset() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path().join("ds");
+        let mut state = create_dataset(&root, "2026-12-04").unwrap();
+        // 21:30 in Venezuela (UTC-4) is already 2026-12-06 in UTC; still ED-01 locally.
+        let record = add_mission(&mut state, &meta("2026-12-05T21:30:00-04:00", "Evening")).unwrap();
+        assert_eq!(record.name, "ED-01 Evening");
+    }
+
+    #[test]
+    fn add_mission_across_daylight_saving_change_counts_local_days() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path().join("ds");
+        // Day 0 in PST (-08:00); US DST starts 2026-03-08, after which offsets are -07:00.
+        let mut state = create_dataset(&root, "2026-03-07").unwrap();
+        let late = add_mission(&mut state, &meta("2026-03-08T23:30:00-07:00", "Late")).unwrap();
+        assert_eq!(late.name, "ED-01 Late");
+        let early = add_mission(&mut state, &meta("2026-03-09T00:30:00-07:00", "Early")).unwrap();
+        assert_eq!(early.name, "ED-02 Early");
     }
 
     #[test]

@@ -7,7 +7,9 @@ public partial class CreateMissionViewModel : ViewModelBase
 {
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CanConfirm))]
-    private string _timestamp = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ");
+    // Local time with its offset: the expedition day is the date as written, so a UTC default
+    // put evening missions west of Greenwich on the next day (e.g. after 20:00 at UTC-4).
+    private string _timestamp = DateTimeOffset.Now.ToString("yyyy-MM-ddTHH:mm:sszzz");
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CanConfirm))]
