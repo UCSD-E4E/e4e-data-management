@@ -36,9 +36,9 @@ public partial class AddFilesViewModel : ViewModelBase
     public void AddFile(string path) => AddEntry(path);
 
     /// <summary>
-    /// Add a folder.  The core stages every file under it recursively, keeping the
-    /// subfolder layout relative to the folder (the folder's own name is not kept;
-    /// use <see cref="Destination"/> to place the contents in a subfolder).
+    /// Add a folder.  The core stages every file under it recursively and keeps
+    /// the folder itself: adding <c>/x/y</c> puts <c>y/</c> and everything under it
+    /// in the mission (or in <see cref="Destination"/>).
     /// The entry is shown with a trailing separator so it reads as a folder.
     /// </summary>
     public void AddFolder(string path)
