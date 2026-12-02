@@ -12,6 +12,18 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
 
+        // Double-click a dataset or mission to make it active.
+        this.FindControl<ListBox>("DatasetList")!.DoubleTapped += (_, _) =>
+        {
+            if (Vm.ActivateDatasetCommand.CanExecute(Vm.SelectedDataset))
+                Vm.ActivateDatasetCommand.Execute(Vm.SelectedDataset);
+        };
+        this.FindControl<DataGrid>("MissionGrid")!.DoubleTapped += (_, _) =>
+        {
+            if (Vm.ActivateMissionCommand.CanExecute(Vm.SelectedMission))
+                Vm.ActivateMissionCommand.Execute(Vm.SelectedMission);
+        };
+
         this.FindControl<Button>("NewDatasetButton")!.Click += async (_, _) =>
         {
             var dialog = new CreateDatasetDialog();
