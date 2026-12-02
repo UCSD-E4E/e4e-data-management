@@ -74,6 +74,8 @@ e4edm init mission --timestamp 2024-03-15T09:00:00-08:00 \
 
 The mission is created inside the active dataset and is automatically set as the active mission. If the dataset already has location history, `--country`, `--region`, and `--site` default to the previously used values.
 
+The mission goes into the expedition-day folder `ED-NN`, where `NN` is the date of `--timestamp` **as written** minus the dataset date: in effect the dataset date is read in the timestamp's own UTC offset. Give the timestamp in local time with its offset (as above), not in UTC (`Z`): at UTC-4, 21:00 local is already the next day in UTC and would land on the next ED. Written this way the count also stays right across a daylight-saving change.
+
 ### 4 — Stage files
 
 ```
@@ -146,17 +148,25 @@ Launch `E4EDataManagement` to open the GUI. It shares the same configuration dir
 
 | Button | Action |
 |---|---|
-| **New Dataset** | Opens a form to create a new dataset (date, project, location, directory) |
-| **New Mission** | Opens a form to create a mission in the active dataset (enabled when a dataset is active) |
+| **New Dataset** | Opens a form to create a new dataset (date, project, location, directory); the new dataset becomes active |
+| **New Mission** | Opens a form to create a mission in the active dataset (enabled when a dataset is active). The timestamp defaults to the current local time with its UTC offset, which sets the mission's ED folder (see [Create a mission](#3--create-a-mission)) |
 | **Stage Data** | Opens a dialog to pick files and/or folders to stage into the active mission (enabled when a mission is active). Folders are added recursively and keep their own name: a folder `y` lands in the mission as `y/` |
 | **Commit** | Copies all staged files (missions and README) into the dataset and verifies them; failed files stay staged for a retry |
+| **Clear Staged** | Unstages everything staged in the active mission, like `e4edm reset`. A staged README stays staged; no files are deleted |
 | **Refresh** | Reloads dataset and mission state from disk |
 | **Validate** | Runs validation on the active dataset and displays any failures |
 | **Prune** | Removes pushed and missing datasets |
-| **Push** | Final copy of the active dataset to the specified destination (e.g. the NAS); requires a README and marks the dataset pushed |
+| **Push** | Final copy of the active dataset to the specified destination (e.g. the NAS); requires a README and marks the dataset pushed. Enabled only after the active dataset has passed **Validate** with nothing changed since |
 | **Duplicate** | Backup copy of the active dataset to one or more drives (separated by `;`), into a folder named after the dataset on each. Repeatable and does not mark the dataset pushed, so it suits daily copies to field drives |
+| **Parallel copies** | Files Push and Duplicate copy at once per destination: 0 = one per CPU core (fine for SSDs); use 1 or 2 for hard drives |
 
-The left panel lists all known datasets. A bold name indicates the active dataset; ✓ means it has been pushed. Clicking a dataset shows its missions and file counts in the detail pane.
+The left panel lists all known datasets. A bold name indicates the active dataset; ✓ means it has been pushed. Clicking a dataset shows its missions and file counts in the detail pane. **Double-click** a dataset (or select it and click **Set Active**) to make it the active dataset; no mission is active afterwards. Double-click a mission (or select it and click **Set Active Mission**) to make it and its dataset active; the **Active** column marks it.
+
+While a commit, push, duplicate or validate runs, the buttons that would change the dataset (New Dataset, New Mission, Stage Data, Clear Staged, Prune, Set Active) are disabled, and so is the destination of the running push or duplicate. A push or duplicate shows a **Cancel** button; files already copied are kept, so running it again resumes.
+
+Push and Duplicate flush each copied file to disk before giving it its final name, and the first failure stops every copy in progress. The hash check covers the bytes read from the dataset, not a re-read of the destination: run `e4edm validate <destination>/<dataset>` before relying on a copy.
+
+**Staging from a phone (Windows):** a phone connected over USB (MTP) can be browsed with **Add Files** but not **Add Folder**. Windows hands e4edm a temporary copy of each picked file (under `INetCache`), and staged files are copied into the dataset only at commit, so commit soon after staging phone files. To stage a folder from a phone, copy it to the computer first.
 
 ---
 
