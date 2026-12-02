@@ -66,7 +66,8 @@
                             Margin="0,0,4,0" />
                     <Button Content="Push"
                             Command="{Binding PushCommand}"
-                            ToolTip.Tip="Final copy to the NAS: requires a README and marks the dataset pushed" />
+                            ToolTip.ShowOnDisabled="True"
+                            ToolTip.Tip="Final copy to the NAS: requires a README and a passing Validate since the last change, and marks the dataset pushed" />
                 </StackPanel>
 
                 <!-- Duplicate controls (repeatable backup copies, e.g. field drives) -->

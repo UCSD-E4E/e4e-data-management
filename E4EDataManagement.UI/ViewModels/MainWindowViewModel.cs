@@ -213,6 +213,9 @@ public partial class MainWindowViewModel : ViewModelBase
 
             OnPropertyChanged(nameof(HasActiveDataset));
             OnPropertyChanged(nameof(HasActiveMission));
+            // The active dataset may have changed: Push follows IsActiveDatasetValidated.
+            OnPropertyChanged(nameof(IsActiveDatasetValidated));
+            PushCommand.NotifyCanExecuteChanged();
             OnPropertyChanged(nameof(CanCreateMission));
             OnPropertyChanged(nameof(CanStageData));
             CommitCommand.NotifyCanExecuteChanged();
@@ -233,6 +236,7 @@ public partial class MainWindowViewModel : ViewModelBase
     private async Task CommitAsync()
     {
         StatusText = "Committing staged files…";
+        InvalidateValidation();
         try
         {
             var summary = await RunWithProgressAsync("Committing", progress => _dm.CommitAll(progress));
@@ -247,7 +251,30 @@ public partial class MainWindowViewModel : ViewModelBase
         Refresh();
     }
 
-    private bool CanPushAsync() => !string.IsNullOrWhiteSpace(PushPath) && !IsOperationRunning;
+    /// <summary>
+    /// The dataset that last passed Validate with nothing changed since; null if none.  Push needs
+    /// it to be the active dataset.  Held in memory only, so a restarted app validates again.
+    /// </summary>
+    private string? _validatedDataset;
+
+    private string? ActiveDatasetName => Datasets.FirstOrDefault(d => d.IsActive)?.Name;
+
+    /// <summary>True when the active dataset passed Validate and has not changed since.</summary>
+    public bool IsActiveDatasetValidated =>
+        _validatedDataset is not null && _validatedDataset == ActiveDatasetName;
+
+    private void SetValidatedDataset(string? name)
+    {
+        _validatedDataset = name;
+        OnPropertyChanged(nameof(IsActiveDatasetValidated));
+        PushCommand.NotifyCanExecuteChanged();
+    }
+
+    /// <summary>Something may have changed the dataset: Push needs a new Validate.</summary>
+    private void InvalidateValidation() => SetValidatedDataset(null);
+
+    private bool CanPushAsync() =>
+        !string.IsNullOrWhiteSpace(PushPath) && !IsOperationRunning && IsActiveDatasetValidated;
 
     /// <summary>Push the active dataset to <see cref="PushPath"/>.</summary>
     [RelayCommand(CanExecute = nameof(CanPushAsync))]
@@ -331,10 +358,14 @@ public partial class MainWindowViewModel : ViewModelBase
     private async Task ValidateAsync()
     {
         ValidationOutput = string.Empty;
+        InvalidateValidation();
+        var validating = ActiveDatasetName;
         try
         {
             var failures = await RunWithProgressAsync("Validating", progress =>
                 _dm.ValidateFailures(progress));
+            if (failures.Count == 0)
+                SetValidatedDataset(validating);
             ValidationOutput = failures.Count == 0
                 ? "Validation passed — no failures found."
                 : string.Join(Environment.NewLine, failures);
@@ -373,6 +404,7 @@ public partial class MainWindowViewModel : ViewModelBase
         string date, string project, string location, string directory)
     {
         StatusText = "Creating dataset…";
+        InvalidateValidation();
         try
         {
             await Task.Run(() => _dm.InitializeDataset(date, project, location, directory));
@@ -391,6 +423,7 @@ public partial class MainWindowViewModel : ViewModelBase
         string site, string missionName, string notes)
     {
         StatusText = "Creating mission…";
+        InvalidateValidation();
         try
         {
             await Task.Run(() =>
@@ -409,6 +442,7 @@ public partial class MainWindowViewModel : ViewModelBase
         IEnumerable<string> paths, bool readme, string? destination)
     {
         StatusText = "Staging…";
+        InvalidateValidation();
         try
         {
             await Task.Run(() => _dm.AddFiles(paths, readme, destination));
