@@ -13,6 +13,9 @@
         <!-- File list controls -->
         <StackPanel Grid.Row="0" Orientation="Horizontal" Spacing="6" Margin="0,0,0,8">
             <Button Content="Add Files…" Name="AddFilesButton" />
+            <Button Content="Add Folder…"
+                    Name="AddFolderButton"
+                    ToolTip.Tip="Add every file in a folder, including its subfolders" />
             <Button Content="Remove"
                     Command="{Binding RemoveSelectedCommand}"
                     IsEnabled="{Binding CanRemove}" />

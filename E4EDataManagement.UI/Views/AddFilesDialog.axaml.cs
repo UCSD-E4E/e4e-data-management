@@ -14,6 +14,7 @@ public partial class AddFilesDialog : Window
         this.FindControl<Button>("CancelButton")!.Click += (_, _) => Close(null);
         this.FindControl<Button>("OkButton")!.Click += (_, _) => Close((AddFilesViewModel)DataContext!);
         this.FindControl<Button>("AddFilesButton")!.Click += AddFilesButton_Click;
+        this.FindControl<Button>("AddFolderButton")!.Click += AddFolderButton_Click;
     }
 
     private async void AddFilesButton_Click(object? sender, System.EventArgs e)
@@ -27,7 +28,26 @@ public partial class AddFilesDialog : Window
         if (DataContext is AddFilesViewModel vm)
         {
             foreach (var file in files)
-                vm.AddFile(file.Path.LocalPath);
+                vm.AddFile(file.TryGetLocalPath() ?? file.Path.LocalPath);
+        }
+    }
+
+    private async void AddFolderButton_Click(object? sender, System.EventArgs e)
+    {
+        var folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+        {
+            Title = "Select folders to add",
+            AllowMultiple = true
+        });
+
+        if (DataContext is AddFilesViewModel vm)
+        {
+            foreach (var folder in folders)
+            {
+                var path = folder.TryGetLocalPath() ?? folder.Path.LocalPath;
+                if (!string.IsNullOrEmpty(path))
+                    vm.AddFolder(path);
+            }
         }
     }
 }

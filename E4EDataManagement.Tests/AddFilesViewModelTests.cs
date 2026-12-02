@@ -1,3 +1,4 @@
+using System.IO;
 using E4EDataManagement.UI.ViewModels;
 using Xunit;
 
@@ -88,5 +89,44 @@ public class AddFilesViewModelTests
         var ex = Record.Exception(() => vm.RemoveSelectedCommand.Execute(null));
         Assert.Null(ex);
         Assert.Single(vm.Files);
+    }
+
+    [Fact]
+    public void AddFolder_AddsWithTrailingSeparator_CanConfirmBecomesTrue()
+    {
+        var vm = new AddFilesViewModel();
+        var dir = Path.Combine(Path.GetTempPath(), "card", "DCIM");
+        vm.AddFolder(dir);
+        Assert.Single(vm.Files);
+        Assert.Equal(dir + Path.DirectorySeparatorChar, vm.Files[0]);
+        Assert.True(vm.CanConfirm);
+    }
+
+    [Fact]
+    public void AddFolder_SameFolderWithOrWithoutSeparator_NotAddedTwice()
+    {
+        var vm = new AddFilesViewModel();
+        var dir = Path.Combine(Path.GetTempPath(), "card", "DCIM");
+        vm.AddFolder(dir);
+        vm.AddFolder(dir + Path.DirectorySeparatorChar);
+        Assert.Single(vm.Files);
+    }
+
+    [Fact]
+    public void AddFolder_FilesystemRoot_KeptAsIs()
+    {
+        var vm = new AddFilesViewModel();
+        var root = Path.GetPathRoot(Path.GetTempPath())!;
+        vm.AddFolder(root);
+        Assert.Equal(root, vm.Files[0]);
+    }
+
+    [Fact]
+    public void AddFolder_AndFiles_BothListed()
+    {
+        var vm = new AddFilesViewModel();
+        vm.AddFile("/a.bin");
+        vm.AddFolder("/data");
+        Assert.Equal(2, vm.Files.Count);
     }
 }
