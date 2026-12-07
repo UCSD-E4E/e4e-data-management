@@ -16,6 +16,10 @@ Download the latest wheel from the [releases page](https://github.com/UCSD-E4E/e
 pip install e4e_data_management-<version>-*.whl
 ```
 
+### From an unreleased branch (Windows)
+
+Every push builds a Windows wheel. Open the latest **Windows Wheel** run for the branch on the [Actions page](https://github.com/UCSD-E4E/e4e-data-management/actions/workflows/windows-wheel.yml), download the `e4edm-windows-wheel` artifact (GitHub sign-in required), unzip it, and install the wheel with `pip install --force-reinstall <wheel>`. The version number only changes at release, so without `--force-reinstall` pip may keep an existing install.
+
 ### From source
 
 Requires [uv](https://docs.astral.sh/uv/getting-started/installation/) and a [Rust toolchain](https://rustup.rs/).
