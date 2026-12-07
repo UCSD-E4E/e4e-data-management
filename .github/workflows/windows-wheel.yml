@@ -1,0 +1,38 @@
+name: Windows Wheel
+
+# Builds the e4edm CLI wheel for Windows on every push, so a branch can be installed and
+# tried before it is released.  Release wheels are built by release.yml.
+
+on: [push, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+    - uses: actions/checkout@v4
+
+    - uses: astral-sh/setup-uv@v5
+      with:
+        python-version: "3.12"
+
+    - uses: PyO3/maturin-action@v1
+      with:
+        command: build
+        args: --release --out dist
+
+    - name: Check the wheel installs and runs
+      shell: bash
+      run: |
+        uv venv --clear --python 3.12 "$RUNNER_TEMP/wheel-test"
+        uv pip install --python "$RUNNER_TEMP/wheel-test" dist/*.whl
+        cd "$RUNNER_TEMP"
+        wheel-test/Scripts/e4edm --version
+
+    - uses: actions/upload-artifact@v4
+      with:
+        name: e4edm-windows-wheel
+        path: dist/*.whl
+        if-no-files-found: error
